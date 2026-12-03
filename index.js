@@ -15,6 +15,7 @@ import { createJudge } from './lib/judge.mjs'
 import { createLogin } from './lib/login.mjs'
 import { resolveModel } from './lib/model.mjs'
 import { createBiliClient } from './lib/net.mjs'
+import { resolvePending } from './lib/pending.mjs'
 import { runRound } from './lib/round.mjs'
 import { createRoutes } from './lib/routes.mjs'
 import { createSend } from './lib/send.mjs'
@@ -83,6 +84,32 @@ export function apply(ctx, config = Config({})) {
 
   const login = createLogin({ ctx, dir: home.dir, state, persist })
 
+  /**
+   * #7 待确认回执核实：由 engine.maintain 每 60 秒调用。没有绑定 UID 时无法判断
+   * 账号是否已参与，直接跳过（不读凭证、不联网）；其余情况只读楼尾，不发送。
+   * client 的时钟用本次维护时间，和 resolvePending 的 24 小时到期判断保持同一时刻。
+   */
+  const maintainPending = async ({ state: current, now: at, persist: save, signal } = {}) => {
+    const target = current ?? state
+    const uid = target.login?.boundUid ? String(target.login.boundUid) : ''
+    if (!uid) return { skipped: true, confirmed: [], released: [], errors: [] }
+    const cookie = await login.cookieHeader()
+    const client = createBiliClient({ getCookie: () => cookie, now: () => at })
+    return resolvePending({
+      client,
+      uid,
+      state: target,
+      now: at,
+      persist: save,
+      signal,
+      // 只记录事件、楼键与错误码；text/link/cookie 都不进日志。
+      log: (event) => {
+        const level = event.event === 'pending-error' || event.event === 'pending-auth' ? 'warn' : 'info'
+        log(level, `待确认核实 ${event.event} ${event.bvid ?? ''}:${event.rootId ?? ''}${event.code != null ? ` code=${event.code}` : ''}`)
+      },
+    })
+  }
+
   const makeDeps = async ({ signal } = {}) => {
     // 每轮开始时取一次 cookie；轮内不会被设置页改写（设置不碰凭证）。
     const cookie = await login.cookieHeader()
@@ -120,7 +147,7 @@ export function apply(ctx, config = Config({})) {
     return { source, judge, send, verifyAccount }
   }
 
-  const engine = createEngine({ getConfig, state, persist, makeDeps, runRound })
+  const engine = createEngine({ getConfig, state, persist, makeDeps, runRound, maintainPending })
 
   function settingsAccess() {
     let settings
@@ -313,10 +340,31 @@ export function apply(ctx, config = Config({})) {
     })
   }
 
-  // ---- 卸载：中止进行中的一轮，避免退出后还在读网络/写状态 ----
+  // ---- 卸载：中止进行中的一轮/核实，避免退出后还在读网络/写状态 ----
   ctx.effect(() => () => {
     engine.stop()
-  }, '6657-repeat: 卸载中止运行中的一轮')
+  }, '6657-repeat: 卸载中止运行中的一轮与待确认核实')
+
+  // ---- #7 待确认回执：启动即核实一次，之后每 60 秒一次 ----
+  // 核实与 autoEnabled 无关：关闭自动跟楼也不能让已发出的请求永远停留在待确认。
+  const maintain = () => {
+    // maintain 内部已把可预期异常收成 errors；这里只兜住未预期拒绝，避免 unhandled rejection。
+    void engine.maintain(Date.now()).catch((error) => {
+      log('warn', `待确认核实失败：${error?.message ?? error}`)
+    })
+  }
+  maintain()
+  if (typeof ctx.interval === 'function') {
+    // timer 服务把句柄注册在当前 fiber，插件卸载时自动清理（A 笔记 §5）。
+    ctx.interval(maintain, 60_000)
+  } else {
+    // 没有 timer 服务的极简组合：手动清理，并 unref 避免定时器拖住进程退出。
+    ctx.effect(() => {
+      const timer = setInterval(maintain, 60_000)
+      timer.unref?.()
+      return () => clearInterval(timer)
+    }, '6657-repeat: 待确认回执核实定时器')
+  }
 
   log('info', `v${VERSION} 已加载；状态目录 ${home.dir}（${home.source === 'override' ? '设置覆盖' : '自动检测'}）`)
 }
