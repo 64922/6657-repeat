@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createRoutes } from '../lib/routes.mjs'
@@ -9,6 +9,14 @@ import { emptyState } from '../lib/state.mjs'
 
 const BASE = 'http://127.0.0.1:53416'
 const API = `${BASE}/api/6657-repeat`
+
+async function until(predicate, label = '条件', timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs
+  while (!predicate()) {
+    assert.ok(Date.now() < deadline, `等待超时：${label}`)
+    await new Promise((resolveWait) => setTimeout(resolveWait, 5))
+  }
+}
 
 function makeDeps(overrides = {}) {
   const calls = {
@@ -413,4 +421,132 @@ test('apply 装配：最小假 ctx 下注册工具/路由/自带设置页，状�
     if (cleanup && typeof cleanup.then === 'function') await cleanup
   }
   assert.ok(existsSync(join(stateDir, 'state.json')))
+})
+
+test('apply 装配：登录轮询成功（同 UID）回调 engine.onLoginVerified，解除暂停与平台等待', async (t) => {
+  const homeRoot = mkdtempSync(join(tmpdir(), 'repeat-login-resume-'))
+  const stateDir = join(homeRoot, '6657-repeat')
+  const UID = '3747590598299555'
+  const NICK = '测试专用号'
+  mkdirSync(stateDir, { recursive: true })
+  const stateFile = join(stateDir, 'state.json')
+  const readState = () => {
+    try {
+      return JSON.parse(readFileSync(stateFile, 'utf8'))
+    } catch {
+      return null
+    }
+  }
+  writeFileSync(stateFile, JSON.stringify({
+    ...emptyState(),
+    login: { boundUid: UID, nickname: NICK, lastVerifiedAt: Date.now() - 10 * 60_000, status: 'ok' },
+    auto: {
+      lastCheckStartedAt: null,
+      nextDueAt: null,
+      paused: { kind: 'login-expired', reason: '登录已过期，请重新扫码', at: Date.now() - 1000 },
+      notBefore: Date.now() + 3600_000,
+      lastOutcome: 'error',
+    },
+  }), 'utf8')
+
+  // 假 fetch：只覆盖扫码三步（generate → poll[Set-Cookie] → nav），全程不联网。
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    const target = String(url)
+    if (target.includes('/qrcode/generate')) {
+      return Response.json({
+        code: 0,
+        data: {
+          url: 'https://account.bilibili.com/h5/account-h5/auth/scan-web?qrcode_key=KEY',
+          qrcode_key: 'KEY',
+        },
+      })
+    }
+    if (target.includes('/qrcode/poll')) {
+      const headers = new Headers({ 'content-type': 'application/json' })
+      headers.append('set-cookie', 'SESSDATA=SESS-LOGIN; Path=/; Domain=bilibili.com; HttpOnly; Secure')
+      headers.append('set-cookie', 'bili_jct=JCT-LOGIN; Path=/; Domain=bilibili.com')
+      headers.append('set-cookie', `DedeUserID=${UID}; Path=/; Domain=bilibili.com`)
+      return new Response(JSON.stringify({ code: 0, data: { code: 0 } }), { status: 200, headers })
+    }
+    if (target.includes('/x/web-interface/nav')) {
+      return Response.json({ code: 0, data: { isLogin: true, mid: UID, uname: NICK } })
+    }
+    throw new Error(`测试不该请求这个地址：${target}`)
+  }
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    rmSync(homeRoot, { recursive: true, force: true })
+  })
+
+  const registered = []
+  const disposers = []
+  let revision = 0
+  const settings = {
+    describe: () => [{ ns: 'repeat-review', revision }],
+    async update() { revision += 1 },
+    configure: () => () => {},
+  }
+  const configEditor = { entries: () => [{ options: { id: 'repeat-review', name: 'dsh-6657-repeat' } }] }
+  const connection = {
+    fetch: {
+      register(route) {
+        registered.push(route)
+        return async () => {}
+      },
+    },
+  }
+  const ctx = {
+    get(name) {
+      if (name === 'dshHomePath') return () => homeRoot
+      if (name === 'settings') return settings
+      if (name === 'configEditor') return configEditor
+      if (name === 'connection') return connection
+      return undefined
+    },
+    inject(deps, callback) {
+      for (const dep of deps) {
+        if (dep === 'connection') callback({ connection, effect: (fn) => { disposers.push(fn()) } })
+        if (dep === 'settings') callback({ settings, effect: (fn) => { disposers.push(fn()) } })
+      }
+    },
+    effect: (fn) => { disposers.push(fn()) },
+    interval: () => () => {},
+    tools: { register: () => {} },
+    logger: { info() {}, warn() {} },
+    fiber: {},
+  }
+  t.after(() => {
+    for (const dispose of disposers) {
+      const cleanup = dispose()
+      if (cleanup && typeof cleanup.then === 'function') cleanup.catch(() => {})
+    }
+  })
+
+  apply(ctx, Config({ dshHome: homeRoot, autoEnabled: true }))
+  assert.ok(readState()?.auto?.paused, '启动后保持登录过期暂停')
+
+  const startRoute = registered.find((route) => route.path === '/api/6657-repeat/login/start')
+  const started = await (await startRoute.fetch(new Request(`${API}/login/start`, { method: 'POST' }))).json()
+  assert.equal(started.ok, true)
+  assert.equal(started.key, 'KEY')
+
+  const pollRoute = registered.find((route) => route.path === '/api/6657-repeat/login/poll')
+  const polled = await (await pollRoute.fetch(new Request(`${API}/login/poll?key=KEY`))).json()
+  assert.equal(polled.ok, true)
+  assert.equal(polled.state, 'ok')
+  assert.deepEqual(polled.account, { uid: UID, nickname: NICK })
+
+  // 扫码成功后路由回调 engine.onLoginVerified：同 UID 解除暂停，同时清掉平台等待。
+  await until(() => readState()?.auto?.paused === null, '解除暂停')
+  const saved = readState()
+  assert.equal(saved.auto.notBefore, null)
+  assert.equal(saved.login.boundUid, UID)
+  assert.equal(saved.login.status, 'ok')
+  assert.ok(existsSync(join(stateDir, 'credential.json')), '没有 credentials 服务时回退写凭证文件')
+
+  const statusRoute = registered.find((route) => route.path === '/api/6657-repeat/status')
+  const view = await (await statusRoute.fetch(new Request(`${API}/status`))).json()
+  assert.deepEqual(view.account.bound, { uid: UID, nickname: NICK })
+  assert.equal(view.account.status, 'ok')
 })

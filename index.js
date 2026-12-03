@@ -142,7 +142,8 @@ export function apply(ctx, config = Config({})) {
       return result
     }
     // 发送层：csrf 每次发送前从凭证读取（未登录返回空串，send 会拒绝并回 failed）；
-    // 时间用真实时钟，round 只在自己的固定时钟上计算。
+    // 时间用真实时钟，round 只在自己的固定时钟上计算。线上端点/参数已按 bilibili-api
+    // 源码实现（WBI/dm 参数在 query、业务字段在 form），但真实发送未实测，验收标记为待验。
     const send = createSend({ client, getCsrf: () => login.csrf(), now: () => Date.now() })
     return { source, judge, send, verifyAccount }
   }

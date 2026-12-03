@@ -109,6 +109,18 @@ window.__ModuleLoader__.load({
       if (!Number.isFinite(at) || at <= 0) return '—'
       return new Date(at).toLocaleString('zh-CN', { hour12: false })
     }
+    /** 「下次检查」文案：nextDueAt 已含平台等待；等待更早时并列显示，不吞掉真实计划。 */
+    function nextCheckText(schedule, nowValue) {
+      if (schedule.paused) return '下次检查：已暂停（' + (PAUSE_TEXT[schedule.paused.kind] || '需要处理') + '）'
+      if (!schedule.enabled) return '下次检查：自动检查已关闭'
+      const dueAt = Number(schedule.nextDueAt)
+      const waitUntil = Number(schedule.waitUntil)
+      const hasDue = Number.isFinite(dueAt) && dueAt > 0
+      const hasWait = Number.isFinite(waitUntil) && waitUntil > 0 && waitUntil > Number(nowValue)
+      if (hasWait && (!hasDue || waitUntil >= dueAt)) return '平台要求等待至 ' + fmtTime(waitUntil)
+      if (hasWait) return '平台要求等待至 ' + fmtTime(waitUntil) + '；下次检查：' + fmtTime(dueAt)
+      return hasDue ? '下次检查：' + fmtTime(dueAt) : '下次检查：启用后立即检查'
+    }
     function sendText(result) {
       if (!result) return '暂无记录'
       const send = result.send
@@ -450,13 +462,7 @@ window.__ModuleLoader__.load({
       const trial = results.lastTrial
       const success = results.lastSuccess
       // 下次检查以 status.schedule 为准（含平台等待/暂停）；轮次里的 nextDueAt 只是快照。
-      const waitUntil = Number(schedule.waitUntil)
-      const paused = schedule.paused
-      let nextText = '下次检查：' + fmtTime(schedule.nextDueAt)
-      if (paused) nextText = '下次检查：已暂停（' + (PAUSE_TEXT[paused.kind] || '需要处理') + '）'
-      else if (Number.isFinite(waitUntil) && waitUntil > Number(st.now)) nextText = '平台要求等待至 ' + fmtTime(waitUntil)
-      else if (!schedule.enabled) nextText = '下次检查：自动检查已关闭'
-      else if (!schedule.nextDueAt) nextText = '下次检查：启用后立即检查'
+      const nextText = nextCheckText(schedule, st.now)
       const autoBody = []
       if (auto) {
         autoBody.push(h('div', { key: 'meta', 'data-rp-desc': '' },
@@ -511,10 +517,10 @@ window.__ModuleLoader__.load({
                 ' · ' + fmtTime(success.at))
             : h('div', { 'data-rp-desc': '' }, '还没有成功跟楼。试跑和跳过不会覆盖这里。')))
     }
-
-    function RulesSection({ config }) {
-      const cfg = config || {}
-      const lines = [
+    function RulesSection({ st }) {
+      const cfg = (st && st.config) || {}
+      // 优先用 host 的 /status.rules（lib/config.mjs 单一来源）；旧 host 缺字段时才回退。
+      const lines = (st && Array.isArray(st.rules) && st.rules.length > 0 ? st.rules : null) || [
         '每 ' + (cfg.intervalHours || '—') + ' 小时自动检查一次；首次开启会立即检查。',
         '滚动 24 小时最多成功跟 ' + (cfg.dailyLimit || '—') + ' 栋，每轮最多 1 栋。',
         '只看楼尾最后一句在 ' + (cfg.lookbackHours || '—') + ' 小时内的楼（含边界）。',
@@ -525,7 +531,6 @@ window.__ModuleLoader__.load({
       ]
       return h(Section, { title: '规则摘要' }, h('ul', { 'data-rp-rules': '' }, lines.map((line, index) => h('li', { key: index }, line))))
     }
-
     function RepeatSection() {
       const [st, setSt, fails, refresh] = useStatus()
       const [optim, setOptim] = React.useState({})
@@ -550,7 +555,6 @@ window.__ModuleLoader__.load({
       }
 
       const ready = st && st.ok === true
-      const cfg = ready ? st.config : null
       return h('div', { 'data-rp-page': '' },
         h('h2', { 'data-rp-title': '' }, '自动跟楼'),
         h('p', { 'data-rp-intro': '' }, '先用只读试跑确认选楼理由，再决定是否启用无人值守检查。判读复用 DSH 已登录的 DeepSeek，不额外配置模型凭证。'),
@@ -564,7 +568,7 @@ window.__ModuleLoader__.load({
                 h(EnvironmentSection, { st, patch, msg }),
                 h(RunSection, { st, patch, optim, msg, refresh }),
                 h(ResultsSection, { st }),
-                h(RulesSection, { config: cfg }))
+                h(RulesSection, { st }))
             : h('p', { 'data-rp-msg': '', 'data-tone': 'warn' }, (st && st.error) || '插件状态读取失败；请确认插件已加载并重启 DSH。'))
     }
 
@@ -586,6 +590,10 @@ window.__ModuleLoader__.load({
       }, RepeatSection))
     }
 
-    return { inject: ['slots'], apply }
+    return {
+      inject: ['slots'],
+      apply,
+      __test: { fmtTime, nextCheckText, ResultsSection, RulesSection }, // 离线渲染测试入口
+    }
   },
 })

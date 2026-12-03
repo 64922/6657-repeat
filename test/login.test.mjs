@@ -469,6 +469,83 @@ test('verifyCached：无凭证时缓存 none，不反复读盘/请求', async ()
   assert.equal(calls.length, 0)
 })
 
+test('verifyCached：网络错误也记录最近尝试时间，60 秒内不重复打 nav', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'repeat-login-'))
+  const clock = { current: NOW, now: () => clock.current }
+  try {
+    withCredentialFile(dir)
+    const state = emptyState()
+    // 上次成功核验在 10 分钟前：状态缓存已过期，第一次必须真的请求。
+    state.login = { boundUid: UID, nickname: NICK, lastVerifiedAt: NOW - 10 * 60_000, status: 'ok' }
+    const before = structuredClone(state)
+    const { fetchImpl, calls } = makeFetch({ navError: new Error('socket hang up') })
+    const login = fileLogin({ dir, state, fetchImpl, clock })
+
+    const first = await login.verifyCached()
+    assert.equal(first.ok, false)
+    assert.equal(first.error.code, 'NETWORK')
+    assert.equal(first.cached, undefined)
+    assert.equal(calls.length, 1)
+    // 网络错误不写登录状态（可能只是暂时断网，不能把登录判死）。
+    assert.deepEqual(state, before)
+
+    // 断网期间状态页每 5 秒轮询一次：第二次直接复用失败结果，不再请求。
+    const second = await login.verifyCached()
+    assert.equal(second.error.code, 'NETWORK')
+    assert.equal(second.cached, true)
+    assert.equal(calls.length, 1)
+
+    clock.current = NOW + 60_001
+    const third = await login.verifyCached()
+    assert.equal(third.ok, false)
+    assert.equal(calls.length, 2)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('verifyCached：nav 未知结果（非 auth）同样节流，恢复后立刻重新尝试验证', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'repeat-login-'))
+  const clock = { current: NOW, now: () => clock.current }
+  try {
+    withCredentialFile(dir)
+    const state = emptyState()
+    state.login = { boundUid: UID, nickname: NICK, lastVerifiedAt: NOW - 10 * 60_000, status: 'ok' }
+    let recovered = false
+    let navCalls = 0
+    const base = makeFetch({ nav: { code: -352, message: '-352' } })
+    // 同一个 login 实例内切换 nav 结果，验证节流不会把恢复后的成功也挡掉。
+    const fetchImpl = async (url, options) => {
+      if (String(url).includes('/x/web-interface/nav')) {
+        navCalls += 1
+        if (recovered) return jsonResponse({ code: 0, data: { isLogin: true, mid: UID, uname: NICK } })
+      }
+      return base.fetchImpl(url, options)
+    }
+    const login = fileLogin({ dir, state, fetchImpl, clock })
+
+    const first = await login.verifyCached()
+    assert.equal(first.ok, false)
+    assert.equal(first.error.kind, 'unknown')
+    assert.equal(navCalls, 1)
+
+    const second = await login.verifyCached()
+    assert.equal(second.cached, true)
+    assert.equal(navCalls, 1)
+
+    // 风控解除后（超过节流窗口）下一次轮询会重新请求并恢复登录态。
+    clock.current = NOW + 60_001
+    recovered = true
+    const third = await login.verifyCached()
+    assert.equal(third.ok, true)
+    assert.equal(third.cached, undefined)
+    assert.equal(navCalls, 2)
+    assert.equal(state.login.status, 'ok')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('status 返回绑定账号、状态与检查时间；无绑定时 bound 为 null', async () => {
   const { login, state } = makeLogin({ fetchImpl: makeFetch().fetchImpl })
   assert.deepEqual(login.status(), { bound: null, status: 'none', checkedAt: null })
