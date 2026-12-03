@@ -258,6 +258,31 @@ test('没有 credentials 服务时回退到 <dir>/credential.json 原子写，co
   }
 })
 
+test('csrf 从已保存凭证读取 bili_jct：无凭证返回空串，不打印也不写 state', async () => {
+  const credentials = makeCredentials({
+    record: { kind: 'grant', payload: { sessdata: SECRET, biliJct: BILI_JCT } },
+  })
+  const state = emptyState()
+  const { login } = makeLogin({ fetchImpl: makeFetch().fetchImpl, state, credentials })
+
+  const messages = []
+  const originals = { log: console.log, warn: console.warn, error: console.error, info: console.info }
+  for (const name of Object.keys(originals)) {
+    console[name] = (...args) => { messages.push(args.map(String).join(' ')) }
+  }
+  try {
+    assert.equal(await login.csrf(), BILI_JCT)
+  } finally {
+    Object.assign(console, originals)
+  }
+  assert.deepEqual(messages, [])
+  assert.deepEqual(state, emptyState())
+  assert.equal(credentials.writes.length, 0)
+
+  const { login: anonymous } = makeLogin({ fetchImpl: makeFetch().fetchImpl, credentials: makeCredentials() })
+  assert.equal(await anonymous.csrf(), '')
+})
+
 test('verify：无凭证返回 NOT_LOGGED_IN，状态置 none，不发 nav', async () => {
   const { fetchImpl, calls } = makeFetch()
   const { login, state, persisted } = makeLogin({ fetchImpl })
