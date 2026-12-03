@@ -151,14 +151,14 @@ test('POST /run 被 engine 拒绝时带出 error 与运行快照', async () => {
   assert.deepEqual(conflict.body, { ok: false, error: '已有一轮正在运行', running })
 })
 
-test('POST /run 空体或非法 JSON 都按只读处理，不返回 400', async () => {
+test('POST /run 空体按只读处理；非空非法 JSON 返回 400（ARCH §5）', async () => {
   const { routes, calls } = makeDeps()
   const empty = await request(routes, '/api/6657-repeat/run', { method: 'POST' })
   assert.equal(empty.body.ok, true)
   const broken = await request(routes, '/api/6657-repeat/run', { method: 'POST', body: '{oops' })
-  assert.equal(broken.response.status, 200)
-  assert.equal(broken.body.mode, 'readonly')
-  assert.deepEqual(calls.startRun, ['readonly', 'readonly'])
+  assert.equal(broken.response.status, 400)
+  assert.equal(broken.body.ok, false)
+  assert.deepEqual(calls.startRun, ['readonly'])
 })
 
 test('POST /resume 清暂停', async () => {
