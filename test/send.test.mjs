@@ -32,17 +32,29 @@ function makeSend(client, { csrf = CSRF, now = () => NOW, signal } = {}) {
 
 const okReceipt = { ok: true, code: 0, data: { rpid: 3043212039, rpid_str: '3043212039' } }
 
-test('发送成功：POST 表单字段齐全、走 WBI 签名，返回 sent 与 rpid', async () => {
+test('发送成功：dm_*/web_location 走 URL query 参与 WBI，业务字段走表单，返回 sent 与 rpid', async () => {
   const client = makeClient(okReceipt)
   const { send } = makeSend(client)
   const receipt = await send({ video: VIDEO, root: ROOT, text: MESSAGE })
 
   assert.equal(client.calls.length, 1)
   const call = client.calls[0]
-  assert.equal(call.url, REPLY_ADD_URL)
+  const target = new URL(call.url)
+  assert.equal(`${target.origin}${target.pathname}`, REPLY_ADD_URL)
   assert.equal(call.method, 'POST')
   assert.equal(call.sign, true)
   assert.ok(call.body instanceof URLSearchParams, '请求体必须是 form-urlencoded 的 URLSearchParams')
+
+  // dm_* 与 web_location 是 URL query 参数：只有拼在 URL 上，net 的 wbi 签名才会覆盖它们。
+  const query = target.searchParams
+  assert.deepEqual([...query.keys()].sort(), [
+    'dm_cover_img_str', 'dm_img_inter', 'dm_img_list', 'dm_img_str', 'web_location',
+  ])
+  assert.equal(query.get('dm_img_list'), '[]')
+  assert.match(query.get('dm_img_str'), /^[A-Za-z0-9]{2}$/)
+  assert.match(query.get('dm_cover_img_str'), /^[A-Za-z0-9]{2}$/)
+  assert.equal(query.get('dm_img_inter'), DM_IMG_INTER)
+  assert.equal(query.get('web_location'), '1550101')
 
   const form = call.body
   assert.equal(form.get('oid'), String(VIDEO.aid))
@@ -55,10 +67,9 @@ test('发送成功：POST 表单字段齐全、走 WBI 签名，返回 sent 与 
   assert.equal(form.get('csrf_token'), CSRF)
   assert.deepEqual(JSON.parse(form.get('statistics')), { appId: 100, platform: 5 })
   assert.equal(form.get('gaia_source'), 'main_web')
-  assert.equal(form.get('dm_img_list'), '[]')
-  assert.match(form.get('dm_img_str'), /^[A-Za-z0-9]{2}$/)
-  assert.match(form.get('dm_cover_img_str'), /^[A-Za-z0-9]{2}$/)
-  assert.equal(form.get('dm_img_inter'), DM_IMG_INTER)
+  for (const key of ['dm_img_list', 'dm_img_str', 'dm_cover_img_str', 'dm_img_inter', 'web_location']) {
+    assert.equal(form.has(key), false, `${key} 不应出现在 form body`)
+  }
 
   assert.deepEqual(receipt, { status: 'sent', rpid: '3043212039', at: NOW })
 })
