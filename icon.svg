@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="自动跟楼">
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="#1f6feb" opacity="0.12"/>
+  <path d="M18 24a15 15 0 0 1 26-5" fill="none" stroke="#1f6feb" stroke-width="4" stroke-linecap="round"/>
+  <path d="M44 12v8h-8" fill="none" stroke="#1f6feb" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M46 40a15 15 0 0 1-26 5" fill="none" stroke="#1f6feb" stroke-width="4" stroke-linecap="round"/>
+  <path d="M20 52v-8h8" fill="none" stroke="#1f6feb" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M25 32h14M32 25v14" stroke="#1f6feb" stroke-width="3" stroke-linecap="round" opacity="0.55"/>
+</svg>

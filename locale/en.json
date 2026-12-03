@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Auto follow repeat",
+    "description": "Bind a Bilibili account in DSH settings, preview threads read-only, then let the plugin follow a repeated joke when the rules allow it.",
+    "detail": "docs/DETAIL.md"
+  }
+}

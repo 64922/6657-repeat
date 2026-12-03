@@ -1,0 +1,287 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createEngine } from '../lib/engine.mjs'
+import { emptyState } from '../lib/state.mjs'
+
+const NOW = Date.parse('2026-12-03T12:00:00.000Z')
+const HOUR = 3600_000
+const CONFIG = { intervalHours: 6, dailyLimit: 3, lookbackHours: 72, autoEnabled: true }
+
+function resultOf(overrides = {}) {
+  return {
+    mode: 'readonly',
+    startedAt: NOW,
+    finishedAt: NOW + 1000,
+    outcome: 'would',
+    examined: { videos: 1, roots: 1, threads: 1, candidates: 1 },
+    chosen: { bvid: 'BV1test', rootId: '1', link: 'https://example.invalid/#1', text: '原句' },
+    modelSkipped: [],
+    reason: '只读试跑：选中',
+    error: null,
+    send: null,
+    nextDueAt: null,
+    ...overrides,
+  }
+}
+
+/** 假 runRound：记录入参，按脚本返回结果或等待 deferred。 */
+function fakeRunRound(script = () => resultOf()) {
+  const calls = []
+  const runRound = async (args) => {
+    calls.push(args)
+    return script(args)
+  }
+  runRound.calls = calls
+  return runRound
+}
+
+function harness({ config = CONFIG, state = emptyState(), runRound = fakeRunRound(), deps = {} } = {}) {
+  const persisted = []
+  const engine = createEngine({
+    getConfig: () => config,
+    state,
+    persist: async (snapshot) => { persisted.push(snapshot) },
+    makeDeps: async ({ mode, signal }) => ({ mode, signal, ...deps }),
+    runRound,
+    now: () => NOW,
+  })
+  return { engine, state, persisted, runRound, config }
+}
+
+async function until(predicate, label = '条件', timeoutMs = 1000) {
+  const deadline = Date.now() + timeoutMs
+  while (!predicate()) {
+    assert.ok(Date.now() < deadline, `等待超时：${label}`)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
+
+test('只读轮：写 results.lastTrial，不碰自动计划与发送记录，完成后清 running 并落盘', async () => {
+  const { engine, state, persisted, runRound } = harness()
+  const result = await engine.start('readonly', { wait: true })
+
+  assert.equal(result.mode, 'readonly')
+  assert.equal(result.nextDueAt, null)
+  assert.equal(state.results.lastTrial.outcome, 'would')
+  assert.equal('nextDueAt' in state.results.lastTrial, false)
+  assert.equal(state.results.lastAuto, null)
+  assert.equal(state.results.lastSuccess, null)
+  assert.deepEqual(state.successes, [])
+  assert.deepEqual(state.pending, [])
+  assert.deepEqual(state.attempted, [])
+  assert.equal(state.auto.lastCheckStartedAt, null)
+  assert.equal(state.auto.nextDueAt, null)
+  assert.equal(state.auto.paused, null)
+  assert.equal(state.running, null)
+  assert.equal(engine.status(), null)
+
+  // runRound 拿到固定 now、配置读取函数、工作 state、persist 与注入依赖。
+  assert.equal(runRound.calls.length, 1)
+  const args = runRound.calls[0]
+  assert.equal(args.now, NOW)
+  assert.deepEqual(args.getConfig(), { ...CONFIG, dshHome: '' })
+  assert.equal(args.state, state)
+  assert.equal(typeof args.persist, 'function')
+  assert.equal(args.signal instanceof AbortSignal, true)
+  await args.persist(state)
+  assert.ok(persisted.length >= 1)
+  // 落盘快照不包含只在内存里有效的 running。
+  assert.equal('running' in persisted[0], false)
+})
+
+test('auto 未启用时拒绝启动，不调用 runRound', async () => {
+  const runRound = fakeRunRound()
+  const { engine, state } = harness({ config: { ...CONFIG, autoEnabled: false }, runRound })
+  const result = engine.start('auto')
+  assert.deepEqual(result, { started: false, error: '请先启用自动跟楼' })
+  assert.equal(runRound.calls.length, 0)
+  assert.equal(state.running, undefined)
+})
+
+test('非法 mode 被拒绝', async () => {
+  const { engine } = harness()
+  assert.equal(engine.start('bogus').started, false)
+})
+
+test('自动轮：按开始时间写入 lastCheckStartedAt/nextDueAt/lastOutcome，结果视图带 send', async () => {
+  const runRound = fakeRunRound(() => resultOf({
+    mode: 'auto',
+    outcome: 'chosen',
+    reason: '已跟楼',
+    send: { status: 'sent', rpid: '999', at: NOW + 500 },
+  }))
+  const { engine, state } = harness({ runRound })
+  const result = await engine.start('auto', { wait: true })
+
+  assert.equal(result.nextDueAt, NOW + 6 * HOUR)
+  assert.equal(state.results.lastAuto.outcome, 'chosen')
+  assert.deepEqual(state.results.lastAuto.send, { status: 'sent', rpid: '999', at: NOW + 500 })
+  assert.equal(state.results.lastAuto.nextDueAt, NOW + 6 * HOUR)
+  assert.equal(state.auto.lastCheckStartedAt, NOW)
+  assert.equal(state.auto.nextDueAt, NOW + 6 * HOUR)
+  assert.equal(state.auto.lastOutcome, 'chosen')
+  assert.equal(state.results.lastTrial, null)
+  // 发送相关的持久记录由 round 自己写（#6），engine 不越权。
+  assert.deepEqual(state.successes, [])
+  assert.deepEqual(state.pending, [])
+  assert.deepEqual(state.attempted, [])
+})
+
+test('nextDueAt 用完成时读到的最新间隔，支持运行中修改设置', async () => {
+  const config = { ...CONFIG }
+  const runRound = fakeRunRound(() => {
+    config.intervalHours = 2 // 模拟设置页在本轮进行中收紧间隔
+    return resultOf({ mode: 'auto', outcome: 'none' })
+  })
+  const { engine, state } = harness({ config, runRound })
+  const result = await engine.start('auto', { wait: true })
+  assert.equal(result.nextDueAt, NOW + 2 * HOUR)
+  assert.equal(state.auto.nextDueAt, NOW + 2 * HOUR)
+})
+
+test('单飞：运行中再启动任何模式都只返回运行快照，不并发第二轮', async () => {
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const runRound = fakeRunRound(async () => {
+    await gate
+    return resultOf()
+  })
+  const { engine, state } = harness({ runRound })
+
+  const first = engine.start('readonly')
+  assert.equal(first.started, true)
+  const second = engine.start('auto')
+  assert.equal(second.started, false)
+  assert.equal(second.running.mode, 'readonly')
+  assert.equal(second.running.maySend, false)
+  assert.match(second.error, /正在运行/)
+
+  // 运行态快照含 mode/startedAt/progress/maySend，写的是内存 state 而非盘上文件。
+  assert.equal(state.running.mode, 'readonly')
+  assert.equal(state.running.startedAt, NOW)
+  assert.equal(state.running.progress, null)
+
+  release()
+  await until(() => state.running === null, '第一轮结束')
+  assert.equal(runRound.calls.length, 1)
+})
+
+test('进度回调写进 running.progress；自动轮 maySend 为 true', async () => {
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  let seen = null
+  const runRound = fakeRunRound(async (args) => {
+    args.onProgress({ phase: 'threads', videos: 1, videosTotal: 3, roots: 2, threads: 1, candidates: 0, message: '读楼尾' })
+    seen = args
+    await gate
+    return resultOf({ mode: 'auto' })
+  })
+  const { engine, state } = harness({ runRound })
+  const started = engine.start('auto')
+  assert.equal(started.started, true)
+  assert.equal(state.running.maySend, true)
+  await until(() => state.running?.progress !== null && state.running?.progress !== undefined, '进度写入')
+  assert.equal(state.running.progress.phase, 'threads')
+  assert.equal(state.running.progress.threads, 1)
+  assert.equal(seen.mode, 'auto')
+  release()
+  await until(() => state.running === null, '自动轮结束')
+})
+
+test('账号核验失败（auth/verification）暂停自动跟楼，失败轮仍记录结果；resume 清除并落盘', async () => {
+  const runRound = fakeRunRound(() => resultOf({
+    mode: 'auto',
+    outcome: 'error',
+    reason: '账号核验失败',
+    chosen: null,
+    error: { kind: 'auth', code: -101, message: '账号未登录', at: NOW + 1000 },
+  }))
+  const { engine, state, persisted } = harness({ runRound })
+  await engine.start('auto', { wait: true })
+
+  assert.deepEqual(state.auto.paused, { kind: 'login-expired', reason: '账号未登录', at: NOW + 1000 })
+  assert.equal(state.results.lastAuto.outcome, 'error')
+  assert.equal(state.auto.lastOutcome, 'error')
+
+  const resumed = await engine.resume()
+  assert.equal(resumed.ok, true)
+  assert.equal(state.auto.paused, null)
+  assert.ok(persisted.length >= 2)
+})
+
+test('需要人工验证的错误映射为 verification 暂停', async () => {
+  const runRound = fakeRunRound(() => resultOf({
+    mode: 'auto',
+    outcome: 'error',
+    error: { kind: 'verification', code: -352, message: '需要人工验证', at: NOW },
+  }))
+  const { engine, state } = harness({ runRound })
+  await engine.start('auto', { wait: true })
+  assert.equal(state.auto.paused.kind, 'verification')
+})
+
+test('未知错误不暂停，只记录 lastAuto.lastOutcome=error', async () => {
+  const runRound = fakeRunRound(() => resultOf({
+    mode: 'auto',
+    outcome: 'error',
+    error: { kind: 'rate-limit', code: -509, message: '请求过于频繁', at: NOW },
+  }))
+  const { engine, state } = harness({ runRound })
+  await engine.start('auto', { wait: true })
+  assert.equal(state.auto.paused, null)
+  assert.equal(state.auto.lastOutcome, 'error')
+})
+
+test('依赖构造抛错时兜底成错误结果并落盘，不让异常穿透后台轮', async () => {
+  const engine = createEngine({
+    getConfig: () => CONFIG,
+    state: emptyState(),
+    persist: async () => {},
+    makeDeps: async () => { throw new Error('cookie 读取失败') },
+    runRound: fakeRunRound(),
+    now: () => NOW,
+  })
+  const result = await engine.start('readonly', { wait: true })
+  assert.equal(result.outcome, 'error')
+  assert.match(result.reason, /cookie/)
+  assert.equal(result.error.code, 'ENGINE_FAILURE')
+})
+
+test('stop 中止当前轮：signal 进入 aborted，running 清空，结果不写展示槽', async () => {
+  let aborted = false
+  let markStarted
+  const roundStarted = new Promise((resolve) => { markStarted = resolve })
+  const runRound = async (args) => {
+    markStarted()
+    await new Promise((resolve) => {
+      args.signal.addEventListener('abort', () => { aborted = true; resolve() }, { once: true })
+    })
+    const error = new Error('aborted')
+    error.name = 'AbortError'
+    throw error
+  }
+  const { engine, state, persisted } = harness({ runRound })
+  const pending = engine.start('readonly', { wait: true })
+  await roundStarted
+  assert.equal(state.running.mode, 'readonly')
+  engine.stop()
+  const result = await pending
+  assert.equal(aborted, true)
+  assert.equal(result.aborted, true)
+  assert.equal(state.running, null)
+  assert.equal(state.results.lastTrial, null)
+  assert.ok(persisted.length >= 1)
+})
+
+test('kick 用 auto 模式启动（启用时）；后台轮不返回 Promise', async () => {
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const runRound = fakeRunRound(async () => { await gate; return resultOf({ mode: 'auto', outcome: 'none' }) })
+  const { engine, state } = harness({ runRound })
+  const kicked = engine.kick('first-enable')
+  assert.equal(kicked.started, true)
+  assert.equal(kicked.mode, 'auto')
+  release()
+  await until(() => state.running === null, 'kick 轮结束')
+  assert.equal(state.auto.lastCheckStartedAt, NOW)
+})

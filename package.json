@@ -1,11 +1,39 @@
 {
   "name": "dsh-6657-repeat",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
+  "description": "在 DSH 设置里扫码绑定 B 站账号，按规则检查玩机器相关视频的楼中楼并自动跟楼。",
   "main": "./index.js",
-  "dependencies": { "@deepseek-ai/schemastery": "^3.18.1" },
-  "files": ["index.js", "lib", "cordis.patch.yml"],
-  "scripts": { "test": "node --test" },
-  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib",
+    "locale",
+    "docs",
+    "icon.svg",
+    "cordis.patch.yml"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "^3.18.1",
+    "qrcode": "^1.5.4"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  }
 }
