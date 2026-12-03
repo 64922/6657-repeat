@@ -1,0 +1,45 @@
+{
+  "说明": "只读一轮测试的固定时钟、历史状态与视频快照。时间字段用相对小时的偏移，测试文件按 now 物化成毫秒；bvid/rpid/UID 均为合成占位。",
+  "nowIso": "2026-12-03T12:00:00.000Z",
+  "config": { "intervalHours": 6, "dailyLimit": 3, "lookbackHours": 72, "autoEnabled": true },
+  "account": { "ok": true, "uid": "3747590598299555", "nickname": "罐头鱼的评论机" },
+  "videos": {
+    "a": {
+      "bvid": "BV1Z1kzzAEHu",
+      "aid": 117720691508280,
+      "title": "【玩机器】Spirit vs Nemiga PGL Major（合成样本）",
+      "tags": ["玩机器", "CS2", "6657"]
+    },
+    "b": {
+      "bvid": "BV1TjkyzbEpd",
+      "aid": 117722084089205,
+      "title": "玩机器难绷小孩独自面对九个敌人（合成样本）",
+      "tags": ["玩机器"]
+    }
+  },
+  "history": {
+    "version": 1,
+    "login": { "boundUid": "3747590598299555", "nickname": "罐头鱼的评论机", "verifiedAgoHours": 10, "status": "ok" },
+    "auto": { "lastCheckAgoHours": 6, "nextDueAgoHours": 0, "paused": null, "lastOutcome": "none" },
+    "successes": [
+      { "agoHours": 26, "bvid": "BV1old", "rootId": "111", "rpid": "900", "link": "https://www.bilibili.com/video/BV1old#reply111" },
+      { "agoHours": 2, "bvid": "BV1Z1kzzAEHu", "rootId": "265636002528", "rpid": "901", "link": "https://www.bilibili.com/video/BV1Z1kzzAEHu#reply265636002528" }
+    ],
+    "pending": [
+      {
+        "id": "pending-1",
+        "bvid": "BV1other",
+        "aid": 117700000000000,
+        "rootId": "222",
+        "link": "https://www.bilibili.com/video/BV1other#reply222",
+        "text": "待确认原句",
+        "attemptedAgoHours": 1,
+        "expiresInHours": 23
+      }
+    ],
+    "attempted": [
+      { "bvid": "BV1old", "rootId": "333", "agoHours": 30, "outcome": "released" }
+    ],
+    "results": { "lastAuto": null, "lastTrial": null, "lastSuccess": null }
+  }
+}
