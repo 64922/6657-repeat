@@ -197,7 +197,6 @@ export function apply(ctx, config = Config({})) {
     const checked = validatePatch(body)
     if (!checked.ok) return checked
     const patch = checked.patch
-    const before = getConfig()
 
     let revision = null
     try {
@@ -225,10 +224,11 @@ export function apply(ctx, config = Config({})) {
     }
 
     const after = getConfig()
-    if (patch.autoEnabled === true && before.autoEnabled !== true) {
-      // 首次启用立即检查（ARCH §2）；之后每 N 小时的调度由 #8 负责。
-      const kicked = engine.kick()
-      if (!kicked.started && kicked.error) log('warn', `首次自动检查未启动：${kicked.error}`)
+    if (Object.keys(patch).length > 0) {
+      // 保存后立即按新配置判定一次：首次开启马上检查，改小间隔立刻到期；
+      // 重复切换或正在运行时由 engine 的单飞与暂停判断挡掉，不会并发。
+      const check = engine.checkDue(Date.now())
+      if (check.started !== true && check.error) log('warn', `保存配置后自动检查未启动：${check.error}`)
     }
     return { ok: true, config: { ...after, revision: nextRevision }, revision: nextRevision }
   }
@@ -299,12 +299,28 @@ export function apply(ctx, config = Config({})) {
 
   // ---- HTTP 路由（可选服务：没有 connection 时插件其余功能仍可用） ----
   try {
+    // 路由用的登录对象：扫码成功（同 UID 重新登录）要解除自动跟楼的暂停；
+    // 恢复失败只记日志，不能影响扫码结果本身。
+    const loginForRoutes = {
+      start: () => login.start(),
+      poll: async (key) => {
+        const result = await login.poll(key)
+        if (result?.state === 'ok' && result.account) {
+          try {
+            await engine.onLoginVerified(result.account)
+          } catch (error) {
+            log('warn', `登录成功后恢复自动跟楼失败：${error?.message ?? error}`)
+          }
+        }
+        return result
+      },
+    }
     const routes = createRoutes({
       getStatus: status,
       saveConfig,
       startRun: (mode) => engine.start(mode),
       resume: () => engine.resume(),
-      login,
+      login: loginForRoutes,
     })
     const install = (scope) => {
       const connection = scope.connection
@@ -345,25 +361,34 @@ export function apply(ctx, config = Config({})) {
     engine.stop()
   }, '6657-repeat: 卸载中止运行中的一轮与待确认核实')
 
-  // ---- #7 待确认回执：启动即核实一次，之后每 60 秒一次 ----
-  // 核实与 autoEnabled 无关：关闭自动跟楼也不能让已发出的请求永远停留在待确认。
-  const maintain = () => {
-    // maintain 内部已把可预期异常收成 errors；这里只兜住未预期拒绝，避免 unhandled rejection。
-    void engine.maintain(Date.now()).catch((error) => {
-      log('warn', `待确认核实失败：${error?.message ?? error}`)
-    })
+  // ---- 60 秒 tick：核实待确认回执 + 自动检查到期（#7/#8 共用同一节拍） ----
+  // 两个通道各自单飞：maintain 不占 state.running，checkDue 自行判断启用/暂停/等待/到期。
+  // 重启或休眠后由启动的那次 tick 补跑一次；错过多个周期也只跑一轮（isDue 只看是否到期）。
+  const tick = () => {
+    const at = Date.now()
+    try {
+      // maintain 内部已把可预期异常收成 errors；这里只兜未预期拒绝，避免 unhandled rejection。
+      void engine.maintain(at).catch((error) => {
+        log('warn', `待确认核实失败：${error?.message ?? error}`)
+      })
+      const check = engine.checkDue(at)
+      if (check.error) log('warn', `自动检查未启动：${check.error}`)
+    } catch (error) {
+      // 定时器回调抛错会变成 uncaught；调度失败只记录，等下一次 tick。
+      log('warn', `定时检查失败：${error?.message ?? error}`)
+    }
   }
-  maintain()
+  void tick()
   if (typeof ctx.interval === 'function') {
     // timer 服务把句柄注册在当前 fiber，插件卸载时自动清理（A 笔记 §5）。
-    ctx.interval(maintain, 60_000)
+    ctx.interval(tick, 60_000)
   } else {
     // 没有 timer 服务的极简组合：手动清理，并 unref 避免定时器拖住进程退出。
     ctx.effect(() => {
-      const timer = setInterval(maintain, 60_000)
+      const timer = setInterval(tick, 60_000)
       timer.unref?.()
       return () => clearInterval(timer)
-    }, '6657-repeat: 待确认回执核实定时器')
+    }, '6657-repeat: 待确认核实与自动检查定时器')
   }
 
   log('info', `v${VERSION} 已加载；状态目录 ${home.dir}（${home.source === 'override' ? '设置覆盖' : '自动检测'}）`)

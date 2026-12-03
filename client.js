@@ -55,6 +55,13 @@ window.__ModuleLoader__.load({
       none: '未登录',
       unknown: '状态未知',
     }
+    // engine 的暂停原因（ARCH §4）→ 页面文案；恢复条件不同，不能都说成“登录过期”。
+    const PAUSE_TEXT = {
+      'login-expired': '登录已过期',
+      'wrong-account': '扫码账号与绑定账号不一致',
+      verification: '需要人工验证',
+      'platform-wait': '平台要求等待',
+    }
     const NUMBER_FIELDS = [
       ['intervalHours', '检查间隔', '小时'],
       ['dailyLimit', '滚动 24 小时额度', '栋'],
@@ -87,6 +94,7 @@ window.__ModuleLoader__.load({
 [data-rp-badge][data-tone=warn]{color:var(--dsw-alias-label-primary,inherit);background:var(--dsw-alias-bg-layer-3,rgba(127,127,127,.18));}
 [data-rp-msg]{margin:4px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#5b6068);}
 [data-rp-msg][data-tone=warn]{color:var(--dsw-alias-label-primary,inherit);font-weight:500;}
+[data-rp-pause]{display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:10px 12px;border-radius:6px;background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.08));border:1px solid var(--dsw-alias-border-l2,#0002);}
 [data-rp-qr]{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:8px 0 4px;}
 [data-rp-qr] img{width:180px;height:180px;padding:6px;border-radius:6px;background:#fff;}
 [data-rp-progress]{margin-top:6px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#5b6068);}
@@ -318,10 +326,14 @@ window.__ModuleLoader__.load({
         h(Row, { label: 'Node 版本', desc: '本插件直接使用宿主 Node 的 fetch，不需要 Python、不需要额外运行时。' },
           h(Badge, { text: plugin.node || '未知', tone: 'good' })))
     }
-    function RunSection({ st, patch, optim, msg }) {
+    function RunSection({ st, patch, optim, msg, refresh }) {
       const cfg = st.config || {}
       const account = st.account || {}
       const running = st.running || null
+      const schedule = st.schedule || {}
+      const paused = schedule.paused || null
+      const runningAuto = Boolean(running && running.mode === 'auto')
+      const runningTrial = Boolean(running && running.mode === 'readonly')
       const enabled = 'autoEnabled' in optim ? optim.autoEnabled : Boolean(cfg.autoEnabled)
       const [draft, setDraft] = React.useState(null)
       const [error, setError] = React.useState('')
@@ -370,28 +382,48 @@ window.__ModuleLoader__.load({
           setRunMsg(String(e && e.message ? e.message : e))
         }
       }
+      // 已经在 DSH 设置外处理完暂停原因（重新扫码 / 通过平台验证）后手动恢复。
+      const resume = async () => {
+        setRunMsg('')
+        try {
+          const r = await jpost('/resume', {})
+          if (r && r.ok) {
+            setRunMsg('已恢复：下一次检查按原计划进行')
+            if (refresh) refresh()
+          } else {
+            setRunMsg((r && r.error) || '恢复失败')
+          }
+        } catch (e) {
+          setRunMsg(String(e && e.message ? e.message : e))
+        }
+      }
       const progress = running && running.progress
       const hint = '专用账号 ' + (account.bound && account.bound.nickname ? account.bound.nickname : (account.bound ? 'UID ' + account.bound.uid : '未绑定'))
         + ' · 滚动 24 小时最多成功跟 ' + (cfg.dailyLimit || 0) + ' 栋 · 首次开启会立即检查'
       return h(Section, { title: '运行控制' },
         h(Row, { label: '启用自动跟楼', desc: hint },
           h(Switch, { on: enabled, onChange: value => patch({ autoEnabled: value }, '自动跟楼开关') })),
+        paused ? h('div', { 'data-rp-pause': '' },
+          h('div', { 'data-rp-label': '' }, '自动跟楼已暂停：' + (PAUSE_TEXT[paused.kind] || '需要处理')),
+          h('div', { 'data-rp-desc': '' },
+            (paused.reason || '处理完下面的原因后点「已处理，恢复」。') + (paused.at ? '（' + fmtTime(paused.at) + '）' : '')),
+          h('button', { type: 'button', 'data-rp-btn': '', onClick: resume }, '已处理，恢复')) : null,
         h('div', { 'data-rp-inline': '' },
           enabled ? h('button', {
             type: 'button', 'data-rp-btn': '', 'data-primary': '',
             disabled: Boolean(running),
             onClick: () => run('auto'),
-          }, '立即检查') : null,
+          }, runningAuto ? '自动检查中…' : '立即检查') : null,
           h('button', {
             type: 'button', 'data-rp-btn': '',
             disabled: Boolean(running),
             onClick: () => run('readonly'),
-          }, '只读试跑')),
+          }, runningAuto ? '自动检查中…' : runningTrial ? '试跑进行中…' : '只读试跑')),
         running ? h('div', { 'data-rp-progress': '' },
           '运行中：' + (PHASE_TEXT[running.progress && running.progress.phase] || (running.progress && running.progress.message) || '准备中')
             + (progress ? ' · 视频 ' + (progress.videos || 0) + '/' + (progress.videosTotal || 0)
               + ' · 主楼 ' + (progress.roots || 0) + ' · 楼尾 ' + (progress.threads || 0) : ''),
-          running.maySend ? ' · 本轮可能发送，公开回复 1 栋' : ' · 只读试跑，不会发送') : null,
+          running.maySend ? ' · 本轮可能发送，公开回复最多 1 栋' : ' · 只读试跑，不会发送') : null,
         h('div', { 'data-rp-inline': '' },
           NUMBER_FIELDS.map(([key, label, unit]) => h('label', { key, 'data-rp-inline': '' },
             h('span', { 'data-rp-label': '' }, label),
@@ -413,9 +445,18 @@ window.__ModuleLoader__.load({
     }
     function ResultsSection({ st }) {
       const results = st.results || {}
+      const schedule = st.schedule || {}
       const auto = results.lastAuto
       const trial = results.lastTrial
       const success = results.lastSuccess
+      // 下次检查以 status.schedule 为准（含平台等待/暂停）；轮次里的 nextDueAt 只是快照。
+      const waitUntil = Number(schedule.waitUntil)
+      const paused = schedule.paused
+      let nextText = '下次检查：' + fmtTime(schedule.nextDueAt)
+      if (paused) nextText = '下次检查：已暂停（' + (PAUSE_TEXT[paused.kind] || '需要处理') + '）'
+      else if (Number.isFinite(waitUntil) && waitUntil > Number(st.now)) nextText = '平台要求等待至 ' + fmtTime(waitUntil)
+      else if (!schedule.enabled) nextText = '下次检查：自动检查已关闭'
+      else if (!schedule.nextDueAt) nextText = '下次检查：启用后立即检查'
       const autoBody = []
       if (auto) {
         autoBody.push(h('div', { key: 'meta', 'data-rp-desc': '' },
@@ -434,9 +475,10 @@ window.__ModuleLoader__.load({
           autoBody.push(h('div', { key: 'chosen', 'data-rp-desc': '' },
             '选中：', h(ExtLink, { href: auto.chosen.link }, auto.chosen.text || auto.chosen.link)))
         }
-        autoBody.push(h('div', { key: 'next', 'data-rp-desc': '' }, '下次检查：' + fmtTime(auto.nextDueAt)))
+        autoBody.push(h('div', { key: 'next', 'data-rp-desc': '' }, nextText))
       } else {
         autoBody.push(h('div', { key: 'empty', 'data-rp-desc': '' }, '还没有自动检查记录。'))
+        if (schedule.enabled) autoBody.push(h('div', { key: 'next', 'data-rp-desc': '' }, nextText))
       }
       const trialBody = []
       if (trial) {
@@ -520,7 +562,7 @@ window.__ModuleLoader__.load({
                 h(AccountSection, { st, setSt, refresh }),
                 h(ModelSection, { st }),
                 h(EnvironmentSection, { st, patch, msg }),
-                h(RunSection, { st, patch, optim, msg }),
+                h(RunSection, { st, patch, optim, msg, refresh }),
                 h(ResultsSection, { st }),
                 h(RulesSection, { config: cfg }))
             : h('p', { 'data-rp-msg': '', 'data-tone': 'warn' }, (st && st.error) || '插件状态读取失败；请确认插件已加载并重启 DSH。'))

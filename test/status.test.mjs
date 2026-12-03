@@ -64,7 +64,9 @@ test('/status 覆盖 ARCH §6 的全部字段并给出实际额度', async () =>
     id: 'BV1b:2', bvid: 'BV1b', rootId: '2', link: 'https://example.invalid/2', text: '原句',
     attemptedAt: NOW - 2 * HOUR, expiresAt: NOW + 22 * HOUR,
   }]
-  state.auto.lastCheckStartedAt = NOW - 6 * HOUR
+  // 上次开始于 5 小时前、间隔 6 小时：到期 NOW+1h。nextDueAt 由 lastCheckStartedAt 派生，
+  // 不再回读 state.auto.nextDueAt，避免重启/改间隔后展示旧值。
+  state.auto.lastCheckStartedAt = NOW - 5 * HOUR
   state.auto.nextDueAt = NOW + 1 * HOUR
   state.auto.lastOutcome = 'chosen'
   state.results.lastAuto = { mode: 'auto', outcome: 'chosen', send: { status: 'sent', rpid: '9', at: NOW - 5 * HOUR }, nextDueAt: NOW + 1 * HOUR }
@@ -107,9 +109,10 @@ test('/status 覆盖 ARCH §6 的全部字段并给出实际额度', async () =>
   assert.deepEqual(view.running, running)
   assert.deepEqual(view.schedule, {
     enabled: true,
-    lastCheckStartedAt: NOW - 6 * HOUR,
-    nextDueAt: NOW + 1 * HOUR,
+    lastCheckStartedAt: NOW - 5 * HOUR,
+    nextDueAt: NOW + HOUR,
     paused: null,
+    waitUntil: null,
   })
   assert.deepEqual(view.quota, { limit: 3, used: 1, pending: 1, remaining: 1, windowHours: 24 })
   assert.equal(view.results.lastAuto.send.status, 'sent')
@@ -130,6 +133,23 @@ test('设置服务不可用时 settingsWritable=false，诊断写进 errors，�
   assert.equal(view.settingsWritable, false)
   assert.equal(view.config.revision, null)
   assert.deepEqual(view.errors, errors)
+})
+
+test('平台要求等待时 nextDueAt 推迟到 notBefore，并单独给出 waitUntil', async () => {
+  const state = emptyState()
+  // 到期 NOW+1h，但平台要求等待到 NOW+2h：自动检查只能在两者之后。
+  state.auto.lastCheckStartedAt = NOW - 5 * HOUR
+  state.auto.notBefore = NOW + 2 * HOUR
+  const { status } = makeStatus({ state })
+  const view = await status()
+  assert.equal(view.schedule.nextDueAt, NOW + 2 * HOUR)
+  assert.equal(view.schedule.waitUntil, NOW + 2 * HOUR)
+  assert.equal(view.schedule.paused, null)
+
+  // 等待时间已过：回到正常到期时间。
+  state.auto.notBefore = NOW - HOUR
+  const later = await status()
+  assert.equal(later.schedule.nextDueAt, NOW + HOUR)
 })
 
 test('暂停状态与额度用尽如实展示', async () => {

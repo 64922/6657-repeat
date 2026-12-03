@@ -34,7 +34,7 @@ test('emptyState 覆盖 ARCH §4 的全部字段，normalize 后保持可用', (
   assert.deepEqual(state, {
     version: 1,
     login: { boundUid: null, nickname: null, lastVerifiedAt: null, status: 'none' },
-    auto: { lastCheckStartedAt: null, nextDueAt: null, paused: null, lastOutcome: null },
+    auto: { lastCheckStartedAt: null, nextDueAt: null, paused: null, notBefore: null, lastOutcome: null },
     successes: [],
     pending: [],
     attempted: [],
