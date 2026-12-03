@@ -37,7 +37,7 @@ function makeStatus({
     status() {
       loginCalls.status += 1
       return {
-        bound: { uid: '3747590598299555', nickname: '罐头鱼的评论机' },
+        bound: { uid: '10001', nickname: '专用号' },
         status: 'ok',
         checkedAt: NOW - HOUR,
       }
@@ -97,7 +97,7 @@ test('/status 覆盖 ARCH §6 的全部字段并给出实际额度', async () =>
   })
   assert.equal(view.settingsWritable, true)
   assert.deepEqual(view.account, {
-    bound: { uid: '3747590598299555', nickname: '罐头鱼的评论机' },
+    bound: { uid: '10001', nickname: '专用号' },
     status: 'ok',
     checkedAt: NOW - HOUR,
   })

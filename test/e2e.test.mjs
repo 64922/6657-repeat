@@ -24,7 +24,7 @@ const NOW = Date.parse('2026-12-03T12:00:00.000Z')
 const HOUR = 3600_000
 const MINUTE = 60_000
 const DAY = 24 * HOUR
-const UID = '3747590598299555'
+const UID = '10001'
 const NICK = '合成专用号'
 const BVID = 'BV1e2e6657'
 const AID = 9001
@@ -362,6 +362,38 @@ test('自动检查暂停（登录过期）→ 同 UID 恢复后仍按原节奏�
   saved = normalizeState(readJson(file, null))
   assert.equal(saved.auto.paused, null)
   assert.equal(saved.results.lastAuto.outcome, 'chosen')
+  assert.equal(world.sends.length, 1)
+})
+
+test('发送明确失败（平台给等待时长）：释放名额并落盘 notBefore，人工 auto 被挡、只读试跑仍可跑', async (t) => {
+  const file = tempFile(t)
+  const clock = { current: NOW }
+  seedState(file)
+  const world = makeWorld(clock)
+  world.receipt = {
+    status: 'failed',
+    error: { kind: 'rate-limit', code: -509, message: '请求过于频繁', at: NOW, retryAfterMs: 90_000 },
+  }
+  const process = openProcess({ file, world })
+
+  const result = await process.engine.start('auto', { wait: true })
+  assert.equal(result.outcome, 'none')
+  assert.equal(result.send.status, 'failed')
+  assert.match(result.reason, /平台要求等待/)
+  assert.equal(world.sends.length, 1, '失败也不换下一栋重试')
+
+  // 释放名额与平台等待都已在同一份 state.json 里：下一轮不能被人工按钮绕过。
+  const saved = normalizeState(readJson(file, null))
+  assert.equal(saved.auto.notBefore, NOW + 90_000)
+  assert.deepEqual(saved.pending, [])
+  assert.equal(saved.attempted.at(-1).outcome, 'released')
+  const denied = process.engine.start('auto')
+  assert.equal(denied.started, false)
+  assert.match(denied.error, /平台要求等待至/)
+
+  // 只读试跑只读不发送，不受等待约束；该楼已排除，本轮不会再次选中。
+  const trial = await process.engine.start('readonly', { wait: true })
+  assert.equal(trial.outcome, 'none')
   assert.equal(world.sends.length, 1)
 })
 

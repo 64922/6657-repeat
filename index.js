@@ -158,7 +158,7 @@ export function apply(ctx, config = Config({})) {
     return { source, judge, send, verifyAccount }
   }
 
-  const engine = createEngine({ getConfig, state, persist, makeDeps, runRound, maintainPending })
+  const engine = createEngine({ getConfig, state, persist, makeDeps, runRound, maintainPending, log })
 
   function settingsAccess() {
     let settings

@@ -271,6 +271,26 @@ test('依赖构造抛错时兜底成错误结果并落盘，不让异常穿透�
   assert.equal(result.error.code, 'ENGINE_FAILURE')
 })
 
+test('persist 抛错时记录一次 warn 日志，异常不穿透到调用方', async () => {
+  const logs = []
+  const engine = createEngine({
+    getConfig: () => CONFIG,
+    state: emptyState(),
+    persist: async () => { throw new Error('磁盘已满') },
+    makeDeps: async () => ({}),
+    runRound: fakeRunRound(() => resultOf({ mode: 'auto', outcome: 'none' })),
+    now: () => NOW,
+    log: (level, message) => logs.push({ level, message }),
+  })
+  const result = await engine.start('auto', { wait: true })
+
+  assert.equal(result.outcome, 'none')
+  assert.equal(logs.length, 1)
+  assert.equal(logs[0].level, 'warn')
+  assert.match(logs[0].message, /状态落盘失败/)
+  assert.match(logs[0].message, /磁盘已满/)
+})
+
 test('stop 中止当前轮：signal 进入 aborted，running 清空，结果不写展示槽', async () => {
   let aborted = false
   let markStarted

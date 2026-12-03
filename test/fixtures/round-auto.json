@@ -2,7 +2,7 @@
   "说明": "自动一轮测试的固定时钟、账号与历史状态。bvid/aid/rpid/UID 均为合成占位；历史时间用相对小时偏移，测试文件按 now 物化成毫秒。successes 里 26 小时前的记录用于验证滚动额度释放。",
   "nowIso": "2026-12-03T12:00:00.000Z",
   "config": { "intervalHours": 6, "dailyLimit": 3, "lookbackHours": 72, "autoEnabled": true },
-  "account": { "ok": true, "uid": "3747590598299555", "nickname": "罐头鱼的评论机" },
+  "account": { "ok": true, "uid": "10001", "nickname": "专用号" },
   "video": {
     "bvid": "BV1Z1kzzAEHu",
     "aid": 117720691508280,

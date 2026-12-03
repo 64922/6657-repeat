@@ -2,7 +2,7 @@
   "说明": "只读一轮测试的固定时钟、历史状态与视频快照。时间字段用相对小时的偏移，测试文件按 now 物化成毫秒；bvid/rpid/UID 均为合成占位。",
   "nowIso": "2026-12-03T12:00:00.000Z",
   "config": { "intervalHours": 6, "dailyLimit": 3, "lookbackHours": 72, "autoEnabled": true },
-  "account": { "ok": true, "uid": "3747590598299555", "nickname": "罐头鱼的评论机" },
+  "account": { "ok": true, "uid": "10001", "nickname": "专用号" },
   "videos": {
     "a": {
       "bvid": "BV1Z1kzzAEHu",
@@ -19,7 +19,7 @@
   },
   "history": {
     "version": 1,
-    "login": { "boundUid": "3747590598299555", "nickname": "罐头鱼的评论机", "verifiedAgoHours": 10, "status": "ok" },
+    "login": { "boundUid": "10001", "nickname": "专用号", "verifiedAgoHours": 10, "status": "ok" },
     "auto": { "lastCheckAgoHours": 6, "nextDueAgoHours": 0, "paused": null, "lastOutcome": "none" },
     "successes": [
       { "agoHours": 26, "bvid": "BV1old", "rootId": "111", "rpid": "900", "link": "https://www.bilibili.com/video/BV1old#reply111" },
