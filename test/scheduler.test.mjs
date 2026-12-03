@@ -329,6 +329,91 @@ test('state.normalizeState 容错读取 auto.notBefore：缺字段/坏值回 nul
   assert.equal(normalizeState({ auto: { lastCheckStartedAt: NOW, paused: { kind: 'login-expired', reason: 'x', at: 1 } } }).auto.paused.kind, 'login-expired')
 })
 
+test('/config 首次开启：保存后立即触发 checkDue，不必等 60 秒 tick', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'repeat-first-enable-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const timers = []
+  const registered = []
+  const disposers = []
+  let revision = 0
+  const settings = {
+    describe: () => [{ ns: 'repeat-review', revision }],
+    async update() { revision += 1 },
+    configure: () => () => {},
+  }
+  const configEditor = { entries: () => [{ options: { id: 'repeat-review', name: 'dsh-6657-repeat' } }] }
+  const connection = {
+    fetch: {
+      register(route) {
+        registered.push(route)
+        return async () => {}
+      },
+    },
+  }
+  const ctx = {
+    get(name) {
+      if (name === 'dshHomePath') return () => root
+      if (name === 'settings') return settings
+      if (name === 'configEditor') return configEditor
+      if (name === 'connection') return connection
+      return undefined
+    },
+    inject(deps, callback) {
+      for (const dep of deps) {
+        if (dep === 'connection') callback({ connection, effect: (fn) => { disposers.push(fn()) } })
+        if (dep === 'settings') callback({ settings, effect: (fn) => { disposers.push(fn()) } })
+      }
+    },
+    effect: (fn) => { disposers.push(fn()) },
+    interval: (callback, ms) => {
+      timers.push({ callback, ms })
+      return () => {}
+    },
+    tools: { register: () => {} },
+    logger: { info() {}, warn() {} },
+    fiber: {},
+  }
+  t.after(() => {
+    for (const dispose of disposers) {
+      const cleanup = typeof dispose === 'function' ? dispose() : null
+      if (cleanup && typeof cleanup.then === 'function') cleanup.catch(() => {})
+    }
+  })
+
+  // 初始关闭：启动 tick 不会起自动轮。
+  apply(ctx, Config({ dshHome: root, autoEnabled: false }))
+  assert.deepEqual(timers.map((timer) => timer.ms), [60_000])
+  const file = join(root, '6657-repeat', 'state.json')
+  const readState = () => {
+    try {
+      return JSON.parse(readFileSync(file, 'utf8'))
+    } catch {
+      return null
+    }
+  }
+
+  const configRoute = registered.find((route) => route.path === '/api/6657-repeat/config')
+  assert.ok(configRoute, '缺少 /config 路由')
+  // 首次开启由保存路径立即 checkDue：没有凭证时 verifyAccount 直接报 auth，不联网。
+  const response = await configRoute.fetch(new Request('http://127.0.0.1/api/6657-repeat/config', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ autoEnabled: true }),
+  }))
+  const saved = await response.json()
+  assert.equal(saved.ok, true)
+  assert.equal(saved.config.autoEnabled, true)
+
+  await until(() => readState()?.auto?.lastOutcome != null, '保存配置后的自动检查')
+  const state = readState()
+  assert.equal(state.auto.lastOutcome, 'error')
+  assert.equal(state.auto.paused.kind, 'login-expired')
+  assert.equal(state.results.lastAuto.mode, 'auto')
+  assert.equal(state.results.lastAuto.send, null)
+  // 全程没有依赖 60 秒定时器。
+  assert.equal(timers.length, 1)
+})
+
 test('index 装配：启动 tick 到期即跑一轮；无凭证时暂停登录过期，之后 tick 不再起新轮', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'repeat-tick-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))

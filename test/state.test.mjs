@@ -228,6 +228,25 @@ test('successes 只保留最近 100 条（prune）', () => {
   assert.equal(kept.has('119'), false)
 })
 
+test('prune 清理已到期的平台等待 notBefore，未到期保留；旧 state 缺字段不抛', () => {
+  const state = emptyState()
+  state.auto.notBefore = NOW - 1000
+  prune(state, NOW)
+  assert.equal(state.auto.notBefore, null)
+
+  // 恰好到点也算过期：等待结束的瞬间不再挡下一轮。
+  state.auto.notBefore = NOW
+  prune(state, NOW)
+  assert.equal(state.auto.notBefore, null)
+
+  state.auto.notBefore = NOW + 60_000
+  prune(state, NOW)
+  assert.equal(state.auto.notBefore, NOW + 60_000)
+
+  const legacy = { version: 1, pending: [], successes: [], attempted: [] }
+  assert.doesNotThrow(() => prune(legacy, NOW))
+})
+
 test('recordResult 分开保存自动检查与只读试跑，跳过/试跑不覆盖上次成功', () => {
   const state = emptyState()
   state.results.lastSuccess = { at: NOW - HOUR, link: 'https://example.invalid/#1', bvid: 'BV1test', rootId: '1' }
@@ -243,10 +262,10 @@ test('recordResult 分开保存自动检查与只读试跑，跳过/试跑不覆
   assert.ok(state.results.lastSuccess)
 
   recordResult(state, 'auto', {
-    mode: 'auto', outcome: 'error', finishedAt: NOW + 1, reason: '自动发送分支尚未实现（#6）',
+    mode: 'auto', outcome: 'error', finishedAt: NOW + 1, reason: '自动检查失败',
     examined: { videos: 0, roots: 0, threads: 0, candidates: 0 },
     chosen: null, modelSkipped: [],
-    error: { kind: 'unknown', code: 'auto-not-implemented', message: '待接线', at: NOW + 1 },
+    error: { kind: 'unknown', code: 'AUTO_ERROR', message: '合成错误', at: NOW + 1 },
     send: null, nextDueAt: NOW + 6 * HOUR,
   })
   assert.equal(state.results.lastAuto.outcome, 'error')

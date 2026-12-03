@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { ruleLines } from '../lib/config.mjs'
 import { createStatus } from '../lib/status.mjs'
 import { emptyState } from '../lib/state.mjs'
 
@@ -115,12 +116,26 @@ test('/status 覆盖 ARCH §6 的全部字段并给出实际额度', async () =>
     waitUntil: null,
   })
   assert.deepEqual(view.quota, { limit: 3, used: 1, pending: 1, remaining: 1, windowHours: 24 })
+  // 规则摘要由 host 单一来源生成：设置页优先渲染这个字段，不再自己拼一份文案。
+  assert.deepEqual(view.rules, ruleLines(CONFIG))
+  assert.equal(view.rules.length > 0, true)
   assert.equal(view.results.lastAuto.send.status, 'sent')
   assert.equal(view.results.lastTrial.outcome, 'would')
   assert.deepEqual(view.results.lastSuccess, state.results.lastSuccess)
   assert.deepEqual(view.errors, [])
   assert.equal(loginCalls.verifyCached, 1)
   assert.equal(loginCalls.status, 1)
+})
+
+test('rules 随配置生成：改额度/间隔后文案同步，不需要设置页各写一份', async () => {
+  const { status } = makeStatus({
+    config: { ...CONFIG, intervalHours: 2, dailyLimit: 2, lookbackHours: 48 },
+  })
+  const view = await status()
+  assert.deepEqual(view.rules, ruleLines({ intervalHours: 2, dailyLimit: 2, lookbackHours: 48 }))
+  assert.match(view.rules[0], /每 2 小时/)
+  assert.match(view.rules[1], /最多成功跟 2 栋/)
+  assert.match(view.rules[2], /48 小时/)
 })
 
 test('设置服务不可用时 settingsWritable=false，诊断写进 errors，不崩', async () => {

@@ -1,0 +1,127 @@
+// 设置页纯展示逻辑的离线渲染测试。
+//
+// client.js 是经典脚本，由 DSH 的 __ModuleLoader__ 加载；这里用假 window/document/React
+// 走真实注册路径，再直接渲染导出的纯组件（无 hooks），断言页面文案而不依赖 DOM。
+// 覆盖两处容易回退的口径：平台等待与真实下次检查的并列展示、规则摘要的单一来源。
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+
+const NOW = Date.parse('2026-12-03T12:00:00.000Z')
+const HOUR = 3600_000
+
+/** 只实现 createElement；被渲染的 ResultsSection / RulesSection 不含 hooks。 */
+const fakeReact = {
+  createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+  useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
+  useEffect: () => {},
+  useRef: (initial) => ({ current: initial }),
+  Fragment: 'Fragment',
+}
+
+let counter = 0
+
+async function loadClient() {
+  const document = {
+    createElement: () => ({ setAttribute() {}, remove() {} }),
+    head: { appendChild() {} },
+  }
+  globalThis.document = document
+  let loaded = null
+  globalThis.window = { __ModuleLoader__: { load(spec) { loaded = spec } } }
+  await import(`../client.js?view=${counter += 1}`)
+  assert.ok(loaded, 'client.js 必须调用 window.__ModuleLoader__.load')
+  return loaded.factory(() => fakeReact)
+}
+
+/** 展开 createElement 树里的文本（不调用函数组件，只读它们的 children）。 */
+function textOf(node, out = []) {
+  if (node === null || node === undefined || typeof node === 'boolean') return out
+  if (typeof node === 'string' || typeof node === 'number') {
+    out.push(String(node))
+    return out
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) textOf(item, out)
+    return out
+  }
+  if (typeof node === 'object') textOf(node.children, out)
+  return out
+}
+
+const text = (node) => textOf(node).join('\n')
+
+function resultsSt({ nextDueAt = NOW + 6 * HOUR, waitUntil = NOW + 2 * HOUR, enabled = true, paused = null } = {}) {
+  return {
+    now: NOW,
+    schedule: { enabled, nextDueAt, waitUntil, paused },
+    results: {},
+  }
+}
+
+test('平台等待早于真实下次检查：两者并列显示，不用等待替代真实计划', async () => {
+  const { __test } = await loadClient()
+  const out = text(__test.ResultsSection({ st: resultsSt() }))
+  assert.match(out, /平台要求等待至/)
+  assert.match(out, /下次检查：/)
+  // 真实下次检查只出现一次，且等待文案不能把它吞掉。
+  assert.equal((out.match(/下次检查：/g) || []).length, 1)
+})
+
+test('平台等待不早于下次检查：只显示「平台要求等待至」', async () => {
+  const { __test } = await loadClient()
+  const same = text(__test.ResultsSection({
+    st: resultsSt({ nextDueAt: NOW + 2 * HOUR, waitUntil: NOW + 2 * HOUR }),
+  }))
+  assert.match(same, /平台要求等待至/)
+  assert.equal(same.includes('下次检查：'), false)
+
+  const later = text(__test.ResultsSection({
+    st: resultsSt({ nextDueAt: NOW + 2 * HOUR, waitUntil: NOW + 3 * HOUR }),
+  }))
+  assert.match(later, /平台要求等待至/)
+  assert.equal(later.includes('下次检查：'), false)
+
+  // nextDueAt 为空（从未检查/没有计划）时，等待仍是唯一可显示的时间。
+  const noDue = text(__test.ResultsSection({ st: resultsSt({ nextDueAt: null, waitUntil: NOW + 2 * HOUR }) }))
+  assert.match(noDue, /平台要求等待至/)
+  assert.equal(noDue.includes('下次检查：'), false)
+})
+
+test('等待已过去或关闭自动检查：回到真实下次检查/关闭文案', async () => {
+  const { __test } = await loadClient()
+  const past = text(__test.ResultsSection({
+    st: resultsSt({ nextDueAt: NOW + 6 * HOUR, waitUntil: NOW - HOUR }),
+  }))
+  assert.equal(past.includes('平台要求等待至'), false)
+  assert.match(past, /下次检查：/)
+
+  const off = resultsSt({ enabled: false })
+  off.results.lastAuto = {
+    mode: 'auto', outcome: 'none', finishedAt: NOW,
+    examined: { videos: 1, roots: 1, threads: 1, candidates: 0 },
+    reason: '没有合格楼', error: null, send: null, modelSkipped: [],
+  }
+  const offText = text(__test.ResultsSection({ st: off }))
+  assert.match(offText, /自动检查已关闭/)
+  assert.equal(offText.includes('平台要求等待至'), false)
+})
+
+test('规则摘要优先渲染 status.rules；缺失时回退本地兜底文案', async () => {
+  const { __test } = await loadClient()
+
+  const preferred = text(__test.RulesSection({
+    st: { rules: ['Host 规则甲', 'Host 规则乙'], config: { intervalHours: 3, dailyLimit: 9, lookbackHours: 1 } },
+  }))
+  assert.match(preferred, /Host 规则甲/)
+  assert.match(preferred, /Host 规则乙/)
+  // 有 host 规则时不再渲染本地兜底，避免两套文案漂移。
+  assert.equal(preferred.includes('每 3 小时'), false)
+
+  const fallback = text(__test.RulesSection({
+    st: { config: { intervalHours: 3, dailyLimit: 2, lookbackHours: 48 } },
+  }))
+  assert.match(fallback, /每 3 小时/)
+  assert.match(fallback, /最多成功跟 2 栋/)
+  assert.match(fallback, /48 小时/)
+})

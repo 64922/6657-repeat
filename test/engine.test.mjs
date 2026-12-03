@@ -35,7 +35,7 @@ function fakeRunRound(script = () => resultOf()) {
   return runRound
 }
 
-function harness({ config = CONFIG, state = emptyState(), runRound = fakeRunRound(), deps = {} } = {}) {
+function harness({ config = CONFIG, state = emptyState(), runRound = fakeRunRound(), deps = {}, now = () => NOW } = {}) {
   const persisted = []
   const engine = createEngine({
     getConfig: () => config,
@@ -43,7 +43,7 @@ function harness({ config = CONFIG, state = emptyState(), runRound = fakeRunRoun
     persist: async (snapshot) => { persisted.push(snapshot) },
     makeDeps: async ({ mode, signal }) => ({ mode, signal, ...deps }),
     runRound,
-    now: () => NOW,
+    now,
   })
   return { engine, state, persisted, runRound, config }
 }
@@ -101,6 +101,30 @@ test('auto 未启用时拒绝启动，不调用 runRound', async () => {
 test('非法 mode 被拒绝', async () => {
   const { engine } = harness()
   assert.equal(engine.start('bogus').started, false)
+})
+
+test('人工触发 auto 也遵守平台等待：未到 notBefore 拒绝，只读试跑不受影响', async () => {
+  const clock = { current: NOW }
+  const state = emptyState()
+  state.auto.notBefore = NOW + 60_000
+  const { engine, runRound } = harness({ state, now: () => clock.current })
+
+  const blocked = engine.start('auto')
+  assert.equal(blocked.started, false)
+  assert.match(blocked.error, /平台要求等待至/)
+  assert.equal(blocked.running, undefined)
+  assert.equal(runRound.calls.length, 0)
+
+  // 只读试跑不受平台等待影响（等待只约束自动发送）。
+  const trial = await engine.start('readonly', { wait: true })
+  assert.equal(trial.mode, 'readonly')
+  assert.equal(runRound.calls.length, 1)
+
+  // 等待期结束（含边界）后人工 auto 恢复。
+  clock.current = NOW + 60_000
+  const allowed = await engine.start('auto', { wait: true })
+  assert.equal(allowed.mode, 'auto')
+  assert.equal(runRound.calls.length, 2)
 })
 
 test('自动轮：按开始时间写入 lastCheckStartedAt/nextDueAt/lastOutcome，结果视图带 send', async () => {
