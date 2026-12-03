@@ -92,6 +92,7 @@ test('thread 用原始主评论与楼中楼拼出完整楼尾：去重、按时�
   assert.equal(threadCall.type, 'threadReplies')
   assert.equal(threadCall.aid, AID)
   assert.equal(threadCall.root, String(root.rpid))
+  assert.equal(threadCall.expected, 3, '把主楼 rcount 作为期望子回复数传给读取层')
 })
 
 test('discover 返回视频、覆盖数与错误；成功时才上报进度', async () => {

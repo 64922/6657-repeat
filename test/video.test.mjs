@@ -34,7 +34,7 @@ test('最新投稿与综合排序合并去重，保留重新活跃的老视频',
       'totalrank:2': { ok: true, videos: [video('BVtotal2', NOW - 400 * 86400_000)] },
     },
   })
-  const res = await discoverVideos(client, { now: NOW })
+  const res = await discoverVideos(client)
   assert.equal(res.ok, true)
   assert.deepEqual(res.videos.map(item => item.bvid), ['BVnew1', 'BVold', 'BVnew2', 'BVtotal1', 'BVtotal2'])
   assert.deepEqual(res.coverage, { searched: 5, tagged: 5, videos: 5 })
@@ -55,7 +55,7 @@ test('按实际标签精确核对，非精确“玩机器”候选被丢弃', as
       BV3: ['玩机器', 'CS2'],
     },
   })
-  const res = await discoverVideos(client, { now: NOW, pagesPerOrder: 1 })
+  const res = await discoverVideos(client, { pagesPerOrder: 1 })
   assert.equal(res.ok, true)
   assert.deepEqual(res.videos.map(item => item.bvid), ['BV1', 'BV3'])
   assert.deepEqual(res.coverage, { searched: 3, tagged: 2, videos: 2 })
@@ -71,7 +71,7 @@ test('最多返回 20 个视频，达到上限后不再核对标签', async () =
       'pubdate:2': { ok: true, videos: more },
     },
   })
-  const res = await discoverVideos(client, { now: NOW })
+  const res = await discoverVideos(client)
   assert.equal(res.ok, true)
   assert.equal(res.videos.length, 20)
   assert.deepEqual(res.coverage, { searched: 25, tagged: 20, videos: 20 })
@@ -84,7 +84,7 @@ test('检索或标签读取失败时原样返回错误，不再继续', async ()
   const searchClient = fakeVideoClient({
     pages: { 'pubdate:1': { ok: false, error: searchError } },
   })
-  const searchRes = await discoverVideos(searchClient, { now: NOW })
+  const searchRes = await discoverVideos(searchClient)
   assert.deepEqual(searchRes, { ok: false, error: searchError })
 
   const tagError = { kind: 'verification', code: -352, message: '-352', at: NOW }
@@ -92,7 +92,7 @@ test('检索或标签读取失败时原样返回错误，不再继续', async ()
     pages: { 'pubdate:1': { ok: true, videos: [video('BV1'), video('BV2')] } },
     tagsByBvid: { BV1: { ok: false, error: tagError } },
   })
-  const tagRes = await discoverVideos(tagClient, { now: NOW, pagesPerOrder: 1 })
+  const tagRes = await discoverVideos(tagClient, { pagesPerOrder: 1 })
   assert.deepEqual(tagRes, { ok: false, error: tagError })
   assert.equal(tagClient.calls.tags.length, 1)
 })
@@ -103,7 +103,7 @@ test('pagesPerOrder 与 maxVideos 可收紧，signal 透传给每次读取', asy
     pages: { 'pubdate:1': { ok: true, videos: [video('BV1'), video('BV2'), video('BV3')] } },
   })
   const res = await discoverVideos(client, {
-    now: NOW, maxVideos: 2, pagesPerOrder: 1, signal: controller.signal,
+    maxVideos: 2, pagesPerOrder: 1, signal: controller.signal,
   })
   assert.deepEqual(res.videos.map(item => item.bvid), ['BV1', 'BV2'])
   assert.equal(res.coverage.videos, 2)
