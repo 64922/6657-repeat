@@ -110,14 +110,24 @@ export function apply(ctx, config = Config({})) {
     })
   }
 
+  /** cordis 里 `ctx.<service>` 未声明 inject 会抛错；可选服务统一走 ctx.get()，测试替身才允许读属性。 */
+  const service = (name) => {
+    try {
+      return ctx.get?.(name) ?? ctx[name]
+    } catch {
+      return undefined
+    }
+  }
+
   const makeDeps = async ({ signal } = {}) => {
     // 每轮开始时取一次 cookie；轮内不会被设置页改写（设置不碰凭证）。
     const cookie = await login.cookieHeader()
     const client = createBiliClient({ getCookie: () => cookie })
     const source = createBiliSource({ client })
     const model = await resolveModel(ctx)
-    const judge = typeof ctx.llm?.stream === 'function'
-      ? createJudge({ stream: ctx.llm.stream.bind(ctx.llm), provider: model.provider, model: model.model })
+    const llm = service('llm')
+    const judge = typeof llm?.stream === 'function'
+      ? createJudge({ stream: llm.stream.bind(llm), provider: model.provider, model: model.model })
       : async () => {
           // 没有 llm 服务时 fail-closed：轮次记录「判读失败」，不伪造判断。
           const error = new Error('DSH 没有可用的模型服务（ctx.llm 缺失）')
@@ -386,15 +396,33 @@ export function apply(ctx, config = Config({})) {
     }
   }
   void tick()
-  if (typeof ctx.interval === 'function') {
-    // timer 服务把句柄注册在当前 fiber，插件卸载时自动清理（A 笔记 §5）。
-    ctx.interval(tick, 60_000)
+  // 优先用混入 Context 的 ctx.interval（测试替身与旧宿主）；cordis 当前版本未 inject 时
+  // 访问 ctx.interval 会抛错，所以再退回 timer 服务的 interval() 或原生 setInterval。
+  const mixedInterval = (() => {
+    try {
+      return typeof ctx.interval === 'function' ? ctx.interval.bind(ctx) : null
+    } catch {
+      return null
+    }
+  })()
+  const timer = service('timer')
+  if (mixedInterval) {
+    ctx.effect(() => {
+      const dispose = mixedInterval(tick, 60_000)
+      return () => dispose?.()
+    }, '6657-repeat: 待确认核实与自动检查定时器')
+  } else if (timer && typeof timer.interval === 'function') {
+    // timer 服务把句柄注册在它自己的上下文；disposer 仍要挂到本插件的 effect 上。
+    ctx.effect(() => {
+      const dispose = timer.interval(tick, 60_000)
+      return () => dispose?.()
+    }, '6657-repeat: 待确认核实与自动检查定时器')
   } else {
     // 没有 timer 服务的极简组合：手动清理，并 unref 避免定时器拖住进程退出。
     ctx.effect(() => {
-      const timer = setInterval(tick, 60_000)
-      timer.unref?.()
-      return () => clearInterval(timer)
+      const handle = setInterval(tick, 60_000)
+      handle.unref?.()
+      return () => clearInterval(handle)
     }, '6657-repeat: 待确认核实与自动检查定时器')
   }
 
