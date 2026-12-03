@@ -1,0 +1,11 @@
+{
+  "name": "dsh-6657-repeat",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./index.js",
+  "dependencies": { "@deepseek-ai/schemastery": "^3.18.1" },
+  "files": ["index.js", "lib", "cordis.patch.yml"],
+  "scripts": { "test": "node --test" },
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}
