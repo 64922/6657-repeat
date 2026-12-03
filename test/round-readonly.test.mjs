@@ -236,6 +236,16 @@ test('读取中断：立即结束本轮，原样保留错误与已查数量', as
   assert.equal(send.calls.length, 0)
 })
 
+test('source 抛普通异常时规整为 SOURCE_ERROR，并保留已查数量', async () => {
+  const source = makeSource({ videos: [VIDEO_A], roots: { [VIDEO_A.bvid]: [hotRoot('5001')] } })
+  source.thread = async () => { throw new Error('读取楼尾时崩溃') }
+  const { result, send } = await runRoundFor({ source, judge: makeJudge() })
+  assert.equal(result.outcome, 'error')
+  assert.deepEqual(result.error, { kind: 'unknown', code: 'SOURCE_ERROR', message: '读取楼尾时崩溃', at: NOW })
+  assert.deepEqual(result.examined, { videos: 1, roots: 1, threads: 0, candidates: 0 })
+  assert.equal(send.calls.length, 0)
+})
+
 test('发现视频报错也立即结束本轮，不继续读取主楼', async () => {
   const discoverError = { kind: 'auth', code: -101, message: '账号未登录', at: NOW }
   const source = makeSource({ videos: [VIDEO_A], errors: { discover: discoverError } })
@@ -259,6 +269,14 @@ test('账号核验失败：不读取任何视频，原样返回错误', async ()
   assert.deepEqual(result.examined, { videos: 0, roots: 0, threads: 0, candidates: 0 })
   assert.equal(source.calls.discover, 0)
   assert.equal(send.calls.length, 0)
+
+  // 账号核验抛普通异常时同样规整为 SOURCE_ERROR，不能把异常抛回 engine。
+  const thrown = await runRoundFor({
+    source, judge, verifyAccount: async () => { throw new Error('核验网络断开') },
+  })
+  assert.equal(thrown.result.outcome, 'error')
+  assert.equal(thrown.result.error.code, 'SOURCE_ERROR')
+  assert.equal(thrown.result.error.message, '核验网络断开')
 })
 
 test('额度用尽：仍给出 wouldPick，并说明自动模式会跳过', async () => {
@@ -451,6 +469,15 @@ test('只读试跑发送次数为零，且不写回结果、成功与已尝试�
   assert.equal(send.calls.length, 0)
   assert.equal(persist.calls.length, 0)
   assert.deepEqual(state, snapshot)
+})
+
+test('信号未中止时，source 抛出的 AbortError 也不能穿透', async () => {
+  const source = makeSource({ videos: [VIDEO_A] })
+  source.discover = async () => { throw Object.assign(new Error('内部取消'), { name: 'AbortError' }) }
+  const { result } = await runRoundFor({ source, judge: makeJudge() })
+  assert.equal(result.outcome, 'error')
+  assert.equal(result.error.code, 'SOURCE_ERROR')
+  assert.equal(result.error.message, '内部取消')
 })
 
 test('signal 已中止时抛出 AbortError，不核验账号也不发送', async () => {
