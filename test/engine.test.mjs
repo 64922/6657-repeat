@@ -273,15 +273,16 @@ test('stop 中止当前轮：signal 进入 aborted，running 清空，结果不�
   assert.ok(persisted.length >= 1)
 })
 
-test('kick 用 auto 模式启动（启用时）；后台轮不返回 Promise', async () => {
+test('checkDue 到点时用 auto 模式启动；后台轮不返回 Promise', async () => {
   let release
   const gate = new Promise((resolve) => { release = resolve })
   const runRound = fakeRunRound(async () => { await gate; return resultOf({ mode: 'auto', outcome: 'none' }) })
   const { engine, state } = harness({ runRound })
-  const kicked = engine.kick('first-enable')
-  assert.equal(kicked.started, true)
-  assert.equal(kicked.mode, 'auto')
+  const due = engine.checkDue(NOW)
+  assert.equal(due.started, true)
+  assert.equal(due.mode, 'auto')
+  assert.equal(typeof due.then, 'undefined')
   release()
-  await until(() => state.running === null, 'kick 轮结束')
+  await until(() => state.running === null, 'checkDue 轮结束')
   assert.equal(state.auto.lastCheckStartedAt, NOW)
 })
