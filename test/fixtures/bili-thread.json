@@ -1,0 +1,60 @@
+{
+  "说明": "按 B 站 /x/v2/reply/reply 实测结构合成的样本（D:\\6657-work\\notes\\B-bilibili-api.md §3.4/§4.2），UID 与 rpid 仅为占位；故意打乱回复顺序并放入重复 rpid 与他楼回复，用于验证归一化。",
+  "rootComment": {
+    "rpid": 265636002528,
+    "oid": 114681045846941,
+    "type": 1,
+    "root": 0,
+    "parent": 0,
+    "ctime": 1749929400,
+    "member": { "mid": "389254041", "uname": "甲" },
+    "content": { "message": "主楼原句", "members": [] }
+  },
+  "replies": [
+    {
+      "rpid": 265636010000,
+      "root": 265636002528,
+      "parent": 265636002528,
+      "ctime": 1749929600,
+      "member": { "mid": "200", "uname": "乙" },
+      "content": { "message": "第二句", "members": [] }
+    },
+    {
+      "rpid": 265635998960,
+      "root": 265636002528,
+      "parent": 265636002528,
+      "ctime": 1749929517,
+      "member": { "mid": "100", "uname": "丙" },
+      "content": { "message": "第一句", "members": [] }
+    },
+    {
+      "说明": "同一 rpid 的重复快照，保留先出现的那条",
+      "rpid": 265635998960,
+      "root": 265636002528,
+      "parent": 265636002528,
+      "ctime": 1749929517,
+      "member": { "mid": "100", "uname": "丙" },
+      "content": { "message": "重复快照", "members": [] }
+    },
+    {
+      "说明": "root 指向别的楼，不属于本楼",
+      "rpid": 265636020000,
+      "root": 999999,
+      "parent": 999999,
+      "ctime": 1749929700,
+      "member": { "mid": "400", "uname": "丁" },
+      "content": { "message": "别的楼", "members": [] }
+    },
+    {
+      "rpid": 265636030000,
+      "root": 265636002528,
+      "parent": 265635998960,
+      "ctime": 1749929800,
+      "member": { "mid": "300", "uname": "戊" },
+      "content": {
+        "message": "@某人 看他",
+        "members": [{ "mid": "500", "uname": "被提及" }]
+      }
+    }
+  ]
+}
