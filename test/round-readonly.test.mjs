@@ -132,7 +132,7 @@ test('部分读取（3/10）仍从已核实楼中选出一栋，只读不发送�
   assert.equal(result.outcome, 'would')
   assert.equal(result.error, null)
   assert.equal(result.send, null)
-  assert.deepEqual(result.examined, { videos: 1, roots: 3, threads: 3, candidates: 1 })
+  assert.deepEqual(result.examined, { videos: 1, roots: 3, threads: 3, candidates: 1, perVideo: [{ bvid: VIDEO_A.bvid, target: 10, read: 3 }] })
   assert.deepEqual(result.chosen, {
     bvid: VIDEO_A.bvid,
     aid: VIDEO_A.aid,
@@ -141,6 +141,7 @@ test('部分读取（3/10）仍从已核实楼中选出一栋，只读不发送�
     text: ' 原句甲 ',
     lastAt: NOW - 1 * HOUR,
     author: '1002',
+    evidence: [],
     reason: '同一句梗在接',
   })
   assert.deepEqual(result.modelSkipped, [])
@@ -190,7 +191,7 @@ test('最新候选优先：跨视频选末句最新的一栋', async () => {
   assert.equal(result.chosen.bvid, VIDEO_B.bvid)
   assert.equal(result.chosen.rootId, '6001')
   assert.equal(result.chosen.text, '新梗')
-  assert.deepEqual(result.examined, { videos: 2, roots: 2, threads: 2, candidates: 2 })
+  assert.deepEqual(result.examined, { videos: 2, roots: 2, threads: 2, candidates: 2, perVideo: [{ bvid: VIDEO_A.bvid, target: 10, read: 1 }, { bvid: VIDEO_B.bvid, target: 10, read: 1 }] })
 })
 
 test('热评去重：同一 rootId 出现在多个视频时只读一次楼尾、只判一次', async () => {
@@ -210,7 +211,7 @@ test('热评去重：同一 rootId 出现在多个视频时只读一次楼尾、
   assert.deepEqual(source.calls.thread, [`${VIDEO_A.bvid}:7001`])
   assert.equal(judge.calls.length, 1)
   assert.equal(result.outcome, 'would')
-  assert.deepEqual(result.examined, { videos: 2, roots: 1, threads: 1, candidates: 1 })
+  assert.deepEqual(result.examined, { videos: 2, roots: 1, threads: 1, candidates: 1, perVideo: [{ bvid: VIDEO_A.bvid, target: 10, read: 1 }, { bvid: VIDEO_B.bvid, target: 10, read: 1 }] })
 })
 
 test('读取中断：立即结束本轮，原样保留错误与已查数量', async () => {
@@ -232,7 +233,7 @@ test('读取中断：立即结束本轮，原样保留错误与已查数量', as
   assert.deepEqual(result.error, readError)
   assert.equal(result.chosen, null)
   assert.equal(result.reason.includes('请求过于频繁'), true)
-  assert.deepEqual(result.examined, { videos: 1, roots: 2, threads: 1, candidates: 1 })
+  assert.deepEqual(result.examined, { videos: 1, roots: 2, threads: 1, candidates: 1, perVideo: [{ bvid: VIDEO_A.bvid, target: 10, read: 2 }] })
   assert.equal(send.calls.length, 0)
 })
 
@@ -242,7 +243,7 @@ test('source 抛普通异常时规整为 SOURCE_ERROR，并保留已查数量', 
   const { result, send } = await runRoundFor({ source, judge: makeJudge() })
   assert.equal(result.outcome, 'error')
   assert.deepEqual(result.error, { kind: 'unknown', code: 'SOURCE_ERROR', message: '读取楼尾时崩溃', at: NOW })
-  assert.deepEqual(result.examined, { videos: 1, roots: 1, threads: 0, candidates: 0 })
+  assert.deepEqual(result.examined, { videos: 1, roots: 1, threads: 0, candidates: 0, perVideo: [{ bvid: VIDEO_A.bvid, target: 10, read: 1 }] })
   assert.equal(send.calls.length, 0)
 })
 
@@ -252,7 +253,7 @@ test('发现视频报错也立即结束本轮，不继续读取主楼', async ()
   const { result, send } = await runRoundFor({ source, judge: makeJudge() })
   assert.equal(result.outcome, 'error')
   assert.deepEqual(result.error, discoverError)
-  assert.deepEqual(result.examined, { videos: 0, roots: 0, threads: 0, candidates: 0 })
+  assert.deepEqual(result.examined, { videos: 0, roots: 0, threads: 0, candidates: 0, perVideo: [] })
   assert.equal(source.calls.hotRoots.length, 0)
   assert.equal(send.calls.length, 0)
 })
@@ -266,7 +267,7 @@ test('账号核验失败：不读取任何视频，原样返回错误', async ()
   })
   assert.equal(result.outcome, 'error')
   assert.deepEqual(result.error, authError)
-  assert.deepEqual(result.examined, { videos: 0, roots: 0, threads: 0, candidates: 0 })
+  assert.deepEqual(result.examined, { videos: 0, roots: 0, threads: 0, candidates: 0, perVideo: [] })
   assert.equal(source.calls.discover, 0)
   assert.equal(send.calls.length, 0)
 
@@ -343,7 +344,7 @@ test('模型跳过最多展示三栋，按末句时间从新到旧', async () =>
   assert.deepEqual(result.modelSkipped.map((item) => item.rootId), ['9001', '9002', '9003'])
   assert.match(result.modelSkipped[0].reason, /三个不同账号/)
   for (const item of result.modelSkipped) {
-    assert.deepEqual(Object.keys(item).sort(), ['bvid', 'link', 'reason', 'rootId', 'text'])
+    assert.deepEqual(Object.keys(item).sort(), ['bvid', 'evidence', 'link', 'reason', 'rootId', 'text'])
     assert.equal(item.bvid, VIDEO_A.bvid)
     assert.equal(item.link, `https://www.bilibili.com/video/${VIDEO_A.bvid}#reply${item.rootId}`)
   }
@@ -401,7 +402,7 @@ test('已参与、预览不足、楼尾转向、同人连发、实际提及不�
     `${VIDEO_A.bvid}:8106`, `${VIDEO_A.bvid}:8107`, `${VIDEO_A.bvid}:8108`,
   ])
   assert.equal(judge.calls.length, 1)
-  assert.deepEqual(result.examined, { videos: 1, roots: 8, threads: 6, candidates: 1 })
+  assert.deepEqual(result.examined, { videos: 1, roots: 8, threads: 6, candidates: 1, perVideo: [{ bvid: VIDEO_A.bvid, target: 10, read: 8 }] })
 })
 
 test('模型判读抛错时结束本轮，保留判读错误码且不发送', async () => {

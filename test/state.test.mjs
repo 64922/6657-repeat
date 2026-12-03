@@ -45,7 +45,7 @@ test('emptyState 覆盖 ARCH §4 的全部字段，normalize 后保持可用', (
 
 test('normalizeState 容忍旧文件、缺字段与错误类型，不丢失仍合法的记录', () => {
   const state = normalizeState({
-    login: { boundUid: 3747590598299555, nickname: '罐头鱼', status: 'nonsense' },
+    login: { boundUid: 10001, nickname: '专用号', status: 'nonsense' },
     auto: { lastCheckStartedAt: 'yesterday', nextDueAt: NOW, paused: 'bad', lastOutcome: 'chosen' },
     successes: [
       success(2),
@@ -63,8 +63,8 @@ test('normalizeState 容忍旧文件、缺字段与错误类型，不丢失仍�
   })
 
   assert.equal(state.version, 1)
-  assert.equal(state.login.boundUid, '3747590598299555')
-  assert.equal(state.login.nickname, '罐头鱼')
+  assert.equal(state.login.boundUid, '10001')
+  assert.equal(state.login.nickname, '专用号')
   // 未知状态回落 none，避免界面读到没有定义的徽标。
   assert.equal(state.login.status, 'none')
   assert.equal(state.auto.lastCheckStartedAt, null)

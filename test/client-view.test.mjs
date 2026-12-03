@@ -107,6 +107,68 @@ test('等待已过去或关闭自动检查：回到真实下次检查/关闭文�
   assert.equal(offText.includes('平台要求等待至'), false)
 })
 
+test('只读试跑结果区显示实查数与错误详情（与自动检查同款）', async () => {
+  const { __test } = await loadClient()
+  const st = resultsSt()
+  st.results.lastTrial = {
+    mode: 'readonly', outcome: 'error', finishedAt: NOW,
+    examined: { videos: 2, roots: 3, threads: 1, candidates: 0, perVideo: [] },
+    reason: '读取楼尾失败', chosen: null, modelSkipped: [], send: null,
+    error: { kind: 'rate-limit', code: -509, message: '请求过于频繁', at: NOW },
+  }
+  const out = text(__test.ResultsSection({ st }))
+  assert.match(out, /实查：视频 2 · 主楼 3 · 楼尾 1 · 候选 0/)
+  assert.match(out, /错误：-509 请求过于频繁/)
+})
+
+test('每视频覆盖数展示为紧凑一行，最多 5 个 + 等 N 个', async () => {
+  const { __test } = await loadClient()
+  const perVideo = Array.from({ length: 7 }, (_, index) => ({ bvid: 'BV' + index, target: 10, read: index }))
+  const st = resultsSt()
+  st.results.lastTrial = {
+    mode: 'readonly', outcome: 'none', finishedAt: NOW,
+    examined: { videos: 7, roots: 6, threads: 0, candidates: 0, perVideo },
+    reason: '没有合格楼', chosen: null, modelSkipped: [], error: null, send: null,
+  }
+  st.results.lastAuto = {
+    mode: 'auto', outcome: 'none', finishedAt: NOW,
+    examined: {
+      videos: 2, roots: 2, threads: 0, candidates: 0,
+      perVideo: [{ bvid: 'BVa', target: 10, read: 3 }, { bvid: 'BVb', target: 10, read: 10 }],
+    },
+    reason: '没有合格楼', chosen: null, modelSkipped: [], error: null, send: null,
+  }
+  const out = text(__test.ResultsSection({ st }))
+  assert.match(out, /覆盖：BV0 0\/10 · BV1 1\/10 · BV2 2\/10 · BV3 3\/10 · BV4 4\/10 等 7 个/)
+  assert.equal(out.includes('BV5'), false)
+  assert.match(out, /覆盖：BVa 3\/10 · BVb 10\/10/)
+})
+
+test('选中与被跳过项展示模型证据，最多两条', async () => {
+  const { __test } = await loadClient()
+  const st = resultsSt()
+  st.results.lastAuto = {
+    mode: 'auto', outcome: 'chosen', finishedAt: NOW,
+    examined: { videos: 1, roots: 1, threads: 1, candidates: 1, perVideo: [] },
+    chosen: { link: 'https://example.invalid/auto', text: '自动句', evidence: ['自动证据甲', '自动证据乙'] },
+    reason: '已跟楼', modelSkipped: [], error: null, send: { status: 'sent', rpid: '1', at: NOW },
+  }
+  st.results.lastTrial = {
+    mode: 'readonly', outcome: 'would', finishedAt: NOW,
+    examined: { videos: 1, roots: 1, threads: 1, candidates: 1, perVideo: [] },
+    chosen: { link: 'https://example.invalid/trial', text: '原句', reason: '接梗', evidence: ['证据甲', '证据乙', '证据丙'] },
+    reason: '只读试跑选中', modelSkipped: [
+      { rootId: '9', link: 'https://example.invalid/skip', text: '跳过句', reason: '攻击', evidence: ['跳过证据甲'] },
+    ],
+    error: null, send: null,
+  }
+  const out = text(__test.ResultsSection({ st }))
+  assert.match(out, /证据：证据甲；证据乙/)
+  assert.equal(out.includes('证据丙'), false)
+  assert.match(out, /证据：自动证据甲；自动证据乙/)
+  assert.match(out, /证据：跳过证据甲/)
+})
+
 test('规则摘要优先渲染 status.rules；缺失时回退本地兜底文案', async () => {
   const { __test } = await loadClient()
 

@@ -15,7 +15,7 @@ import { emptyState, isExcluded, normalizeState, quotaOf } from '../lib/state.mj
 
 const NOW = Date.parse('2026-12-03T12:00:00.000Z')
 const HOUR = 3600_000
-const UID = '3747590598299555'
+const UID = '10001'
 const OTHER_UID = '1009'
 const BVID = 'BV1pending'
 const ROOT_ID = '5001'
@@ -301,6 +301,36 @@ test('重启：从 state.json 回读 pending 后仍能确认，同楼保持排�
   writeJsonAtomic(file, state)
   const restarted = normalizeState(readJson(file, emptyState()))
   assert.equal(isExcluded(restarted, { bvid: BVID, rootId: ROOT_ID }), true)
+})
+
+test('确认成功时同步结果区：lastAuto.send 从 unknown 改为 sent，reason 标明已核实', async () => {
+  const state = makeState()
+  state.results.lastAuto = {
+    mode: 'auto',
+    outcome: 'chosen',
+    chosen: { bvid: BVID, rootId: ROOT_ID, link: LINK, text: TEXT },
+    send: { status: 'unknown', at: ATTEMPTED_AT },
+    reason: '发送结果未知，已记为待确认',
+    examined: { videos: 1, roots: 1, threads: 1, candidates: 1, perVideo: [] },
+  }
+  const ctime = Math.floor(ATTEMPTED_AT / 1000) + 30
+  const client = makeClient(() => ({ ok: true, replies: [rawReply({ ctime })], complete: true }))
+  const { result } = await callResolve({ state, client })
+
+  assert.equal(result.confirmed.length, 1)
+  assert.deepEqual(state.results.lastAuto.send, { status: 'sent', rpid: '9001', at: ctime * 1000 })
+  assert.equal(state.results.lastAuto.reason, '待确认已核实为成功')
+
+  // rootId 不匹配的自动轮结果不归这次确认所有，不能被改写。
+  const other = makeState([{}, { rootId: '5002' }])
+  other.results.lastAuto = {
+    mode: 'auto', outcome: 'chosen', chosen: { rootId: '5999' },
+    send: { status: 'unknown', at: ATTEMPTED_AT }, reason: '发送结果未知，已记为待确认',
+  }
+  const otherClient = makeClient(() => ({ ok: true, complete: true, replies: [rawReply({ uid: OTHER_UID })] }))
+  await callResolve({ state: other, client: otherClient })
+  assert.deepEqual(other.results.lastAuto.send, { status: 'unknown', at: ATTEMPTED_AT })
+  assert.equal(other.results.lastAuto.reason, '发送结果未知，已记为待确认')
 })
 
 test('没有绑定 UID → 直接 skipped，不读楼也不联网', async () => {

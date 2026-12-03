@@ -37,7 +37,6 @@ window.__ModuleLoader__.load({
       chosen: '已跟楼',
       none: '跳过（没有合格楼）',
       quota: '跳过（额度已用尽）',
-      paused: '已暂停',
       error: '出错',
     }
     const PHASE_TEXT = {
@@ -60,7 +59,6 @@ window.__ModuleLoader__.load({
       'login-expired': '登录已过期',
       'wrong-account': '扫码账号与绑定账号不一致',
       verification: '需要人工验证',
-      'platform-wait': '平台要求等待',
     }
     const NUMBER_FIELDS = [
       ['intervalHours', '检查间隔', '小时'],
@@ -455,6 +453,28 @@ window.__ModuleLoader__.load({
         msg ? h('p', { 'data-rp-msg': '', 'data-tone': msg.tone || undefined }, msg.text) : null,
         runMsg ? h('p', { 'data-rp-msg': '' }, runMsg) : null)
     }
+    /** 实查数量一行：自动检查与只读试跑共用同一口径。 */
+    const examinedText = (e) => '实查：视频 ' + (e.videos || 0) + ' · 主楼 ' + (e.roots || 0) + ' · 楼尾 ' + (e.threads || 0) + ' · 候选 ' + (e.candidates || 0)
+    /** 每视频覆盖（ADR 0001）：最多展示前 5 个，其余给总数，避免长列表撑爆设置页。 */
+    function coverageText(list) {
+      const rows = Array.isArray(list) ? list : []
+      const shown = rows.slice(0, 5).map(item => (item.bvid || '') + ' ' + (item.read || 0) + '/' + (item.target || 0))
+      return rows.length ? '覆盖：' + shown.join(' · ') + (rows.length > 5 ? ' 等 ' + rows.length + ' 个' : '') : ''
+    }
+    /** 错误详情：原始 code、message 与发生时间；自动与试跑展示同一份。 */
+    const errorText = (error) => '错误：' + (error.code != null ? error.code + ' ' : '') + (error.message || '') + '（' + fmtTime(error.at) + '）'
+    /** 模型证据最多展示 2 条（#4 AC1）；没有证据时整行不出现。 */
+    function evidenceText(list) {
+      const shown = (Array.isArray(list) ? list : []).filter(item => typeof item === 'string' && item).slice(0, 2)
+      return shown.length > 0 ? '证据：' + shown.join('；') : ''
+    }
+    /** 自动与试跑共用的信息行：时间/结果、实查数、每视频覆盖、原因、错误。 */
+    function infoRows(result) {
+      const rows = [fmtTime(result.finishedAt) + ' · ' + sendText(result)]
+      if (result.examined) rows.push(examinedText(result.examined), coverageText(result.examined.perVideo))
+      if (result.reason) rows.push(result.reason); if (result.error) rows.push(errorText(result.error))
+      return rows.filter(Boolean).map((line, index) => h('div', { key: 'info-' + index, 'data-rp-desc': '' }, line))
+    }
     function ResultsSection({ st }) {
       const results = st.results || {}
       const schedule = st.schedule || {}
@@ -463,48 +483,28 @@ window.__ModuleLoader__.load({
       const success = results.lastSuccess
       // 下次检查以 status.schedule 为准（含平台等待/暂停）；轮次里的 nextDueAt 只是快照。
       const nextText = nextCheckText(schedule, st.now)
-      const autoBody = []
+      const autoBody = auto ? infoRows(auto) : [h('div', { key: 'empty', 'data-rp-desc': '' }, '还没有自动检查记录。')]
       if (auto) {
-        autoBody.push(h('div', { key: 'meta', 'data-rp-desc': '' },
-          fmtTime(auto.finishedAt) + ' · ' + sendText(auto)))
-        if (auto.examined) {
-          autoBody.push(h('div', { key: 'examined', 'data-rp-desc': '' },
-            '实查：视频 ' + (auto.examined.videos || 0) + ' · 主楼 ' + (auto.examined.roots || 0)
-              + ' · 楼尾 ' + (auto.examined.threads || 0) + ' · 候选 ' + (auto.examined.candidates || 0)))
-        }
-        if (auto.reason) autoBody.push(h('div', { key: 'reason', 'data-rp-desc': '' }, auto.reason))
-        if (auto.error) {
-          autoBody.push(h('div', { key: 'error', 'data-rp-desc': '' },
-            '错误：' + (auto.error.code != null ? auto.error.code + ' ' : '') + (auto.error.message || '') + '（' + fmtTime(auto.error.at) + '）'))
-        }
-        if (auto.chosen) {
-          autoBody.push(h('div', { key: 'chosen', 'data-rp-desc': '' },
-            '选中：', h(ExtLink, { href: auto.chosen.link }, auto.chosen.text || auto.chosen.link)))
-        }
+        if (auto.chosen) autoBody.push(h('div', { key: 'chosen', 'data-rp-desc': '' },
+          '选中：', h(ExtLink, { href: auto.chosen.link }, auto.chosen.text || auto.chosen.link)))
+        const autoProof = auto.chosen && evidenceText(auto.chosen.evidence)
+        if (autoProof) autoBody.push(h('div', { key: 'proof', 'data-rp-desc': '' }, autoProof))
         autoBody.push(h('div', { key: 'next', 'data-rp-desc': '' }, nextText))
-      } else {
-        autoBody.push(h('div', { key: 'empty', 'data-rp-desc': '' }, '还没有自动检查记录。'))
-        if (schedule.enabled) autoBody.push(h('div', { key: 'next', 'data-rp-desc': '' }, nextText))
+      } else if (schedule.enabled) autoBody.push(h('div', { key: 'next', 'data-rp-desc': '' }, nextText))
+      const trialBody = trial ? infoRows(trial) : [h('div', { key: 'empty', 'data-rp-desc': '' }, '还没有只读试跑记录。')]
+      if (trial && trial.chosen) {
+        trialBody.push(h('div', { key: 'chosen', 'data-rp-text': '' },
+          '原本会选：', h(ExtLink, { href: trial.chosen.link }, trial.chosen.link)))
+        trialBody.push(h('div', { key: 'sentence', 'data-rp-text': '' }, '原句：' + (trial.chosen.text || '')))
+        if (trial.chosen.reason) trialBody.push(h('div', { key: 'why', 'data-rp-desc': '' }, '理由：' + trial.chosen.reason))
+        if (evidenceText(trial.chosen.evidence)) trialBody.push(h('div', { key: 'proof', 'data-rp-desc': '' }, evidenceText(trial.chosen.evidence)))
       }
-      const trialBody = []
-      if (trial) {
-        trialBody.push(h('div', { key: 'meta', 'data-rp-desc': '' }, fmtTime(trial.finishedAt) + ' · ' + sendText(trial)))
-        if (trial.reason) trialBody.push(h('div', { key: 'reason', 'data-rp-desc': '' }, trial.reason))
-        if (trial.chosen) {
-          trialBody.push(h('div', { key: 'chosen', 'data-rp-text': '' },
-            '原本会选：', h(ExtLink, { href: trial.chosen.link }, trial.chosen.link)))
-          trialBody.push(h('div', { key: 'sentence', 'data-rp-text': '' }, '原句：' + (trial.chosen.text || '')))
-          if (trial.chosen.reason) trialBody.push(h('div', { key: 'why', 'data-rp-desc': '' }, '理由：' + trial.chosen.reason))
-        }
-        const skipped = Array.isArray(trial.modelSkipped) ? trial.modelSkipped.slice(0, 3) : []
-        for (const item of skipped) {
-          trialBody.push(h('div', { key: 'skip-' + item.rootId, 'data-rp-item': '' },
-            h('div', { 'data-rp-text': '' }, '被模型跳过：' + (item.text || '')),
-            h('div', { 'data-rp-desc': '' }, '原楼：', h(ExtLink, { href: item.link }, item.link)),
-            h('div', { 'data-rp-desc': '' }, '理由：' + (item.reason || ''))))
-        }
-      } else {
-        trialBody.push(h('div', { key: 'empty', 'data-rp-desc': '' }, '还没有只读试跑记录。'))
+      for (const item of (trial && Array.isArray(trial.modelSkipped) ? trial.modelSkipped.slice(0, 3) : [])) {
+        trialBody.push(h('div', { key: 'skip-' + item.rootId, 'data-rp-item': '' },
+          h('div', { 'data-rp-text': '' }, '被模型跳过：' + (item.text || '')),
+          h('div', { 'data-rp-desc': '' }, '原楼：', h(ExtLink, { href: item.link }, item.link)),
+          h('div', { 'data-rp-desc': '' }, '理由：' + (item.reason || '')),
+          evidenceText(item.evidence) ? h('div', { 'data-rp-desc': '' }, evidenceText(item.evidence)) : null))
       }
       return h(Section, { title: '最近结果' },
         h('div', { 'data-rp-item': '' }, h('div', { 'data-rp-label': '' }, '最近自动检查'), autoBody),
@@ -569,7 +569,7 @@ window.__ModuleLoader__.load({
                 h(RunSection, { st, patch, optim, msg, refresh }),
                 h(ResultsSection, { st }),
                 h(RulesSection, { st }))
-            : h('p', { 'data-rp-msg': '', 'data-tone': 'warn' }, (st && st.error) || '插件状态读取失败；请确认插件已加载并重启 DSH。'))
+            : h('p', { 'data-rp-msg': '', 'data-tone': 'warn' }, '插件状态读取失败；请确认插件已加载并重启 DSH。'))
     }
 
     const apply = (ctx) => {
