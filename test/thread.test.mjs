@@ -56,3 +56,24 @@ test('没有可归入本楼的回复时楼尾只有主评论', () => {
   assert.equal(onlyRoot.entries[0].rootId, '0')
   assert.equal(onlyRoot.complete, true)
 })
+
+test('缺少或非法 ctime 的回复被丢弃，不会落到 1970 年', () => {
+  assert.equal(toEntry({ rpid: 5, member: { mid: '1' }, content: { message: '缺时间' } }, '1'), null)
+  assert.equal(toEntry({ rpid: 6, ctime: 'not-a-time', member: { mid: '1' }, content: { message: '非法' } }, '1'), null)
+  assert.equal(toEntry({ rpid: 7, ctime: 0, member: { mid: '1' }, content: { message: '零' } }, '1'), null)
+  assert.equal(toEntry({ rpid: 8, ctime: -1, member: { mid: '1' }, content: { message: '负数' } }, '1'), null)
+
+  const replies = [
+    { rpid: 11, root: 265636002528, ctime: 1749929517, member: { mid: '100' }, content: { message: '正常' } },
+    { rpid: 12, root: 265636002528, member: { mid: '200' }, content: { message: '缺时间' } },
+    { rpid: 13, root: 265636002528, ctime: 'abc', member: { mid: '300' }, content: { message: '非法' } },
+    { rpid: 14, root: 265636002528, ctime: 0, member: { mid: '400' }, content: { message: '零' } },
+  ]
+  assert.deepEqual(buildThread(fixture.rootComment, replies).entries.map((entry) => entry.id),
+    ['265636002528', '11'])
+})
+
+test('主评论 ctime 无效时返回空楼尾并标记不完整', () => {
+  assert.deepEqual(buildThread({ ...fixture.rootComment, ctime: undefined }, fixture.replies), { entries: [], complete: false })
+  assert.deepEqual(buildThread({ ...fixture.rootComment, ctime: 0 }, fixture.replies, true), { entries: [], complete: false })
+})
