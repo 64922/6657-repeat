@@ -183,6 +183,51 @@ test('threadReplies 达到 maxPages 仍未到底时 complete 为 false', async (
   assert.equal(res.pagesRead, 2)
 })
 
+test('threadReplies 的 expected 大于实际条数时 complete 为 false（空页重试后仍判未完整）', async () => {
+  const root = rootComment(1)
+  // 主楼声明 5 条回复，接口只返回 3 条，之后是空页（会触发软限流退避重试）。
+  const handler = ({ url }) => {
+    if (!url.includes('/x/v2/reply/reply')) return null
+    const pn = new URL(url).searchParams.get('pn')
+    return pn === '1'
+      ? jsonResponse(subRepliesBody([
+        replyComment(1, root.rpid), replyComment(2, root.rpid), replyComment(3, root.rpid),
+      ], { count: 5, num: 1 }))
+      : jsonResponse(subRepliesBody([], { count: 0, num: 2 }))
+  }
+  const withExpected = makeClient([handler])
+  const res = await withExpected.client.threadReplies({ aid: AID, root: root.rpid, expected: 5 })
+  assert.equal(res.ok, true)
+  assert.equal(res.replies.length, 3)
+  assert.equal(res.complete, false)
+  assert.equal(withExpected.fetchImpl.calls.filter(call => call.url.includes('/reply/reply')).length, 3)
+
+  // 缺省 expected 时保持原行为：空页重试后仍空即视为到底。
+  const withoutExpected = makeClient([handler])
+  const legacy = await withoutExpected.client.threadReplies({ aid: AID, root: root.rpid })
+  assert.equal(legacy.replies.length, 3)
+  assert.equal(legacy.complete, true)
+})
+
+test('threadReplies 的 expected 与实际条数一致时 complete 为 true', async () => {
+  const root = rootComment(1)
+  const pages = {
+    1: subRepliesBody([replyComment(1, root.rpid), replyComment(2, root.rpid)], { count: 3, num: 1 }),
+    2: subRepliesBody([replyComment(3, root.rpid)], { count: 3, num: 2 }),
+  }
+  const { client } = makeClient([
+    ({ url }) => {
+      if (!url.includes('/x/v2/reply/reply')) return null
+      const pn = new URL(url).searchParams.get('pn')
+      return jsonResponse(pages[pn])
+    },
+  ])
+  const res = await client.threadReplies({ aid: AID, root: root.rpid, expected: 3 })
+  assert.equal(res.ok, true)
+  assert.equal(res.replies.length, 3)
+  assert.equal(res.complete, true)
+})
+
 test('业务错误码按认证、人机验证、限流与未知规整，并保留原始 code 与时间', async () => {
   const cases = [
     [{ code: -101, message: '账号未登录' }, 'auth'],
