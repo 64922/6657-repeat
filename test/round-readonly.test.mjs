@@ -386,6 +386,32 @@ test('已参与、预览不足、楼尾转向、同人连发、实际提及不�
   assert.deepEqual(result.examined, { videos: 1, roots: 8, threads: 6, candidates: 1 })
 })
 
+test('模型判读抛错时结束本轮，保留判读错误码且不发送', async () => {
+  const source = makeSource({
+    videos: [VIDEO_A],
+    roots: { [VIDEO_A.bvid]: [hotRoot('5001')] },
+    threads: {
+      [`${VIDEO_A.bvid}:5001`]: makeThread('5001', [
+        { author: '1001', text: '判读梗', at: NOW - 2 * HOUR },
+        { author: '1002', text: '判读梗', at: NOW - 1 * HOUR },
+      ]),
+    },
+  })
+  const judge = async () => {
+    const error = new Error('判读超过 60000ms 未完成')
+    error.code = 'JUDGE_TIMEOUT'
+    error.at = NOW
+    throw error
+  }
+  const { result, send } = await runRoundFor({ source, judge })
+  assert.equal(result.outcome, 'error')
+  assert.equal(result.error.code, 'JUDGE_TIMEOUT')
+  assert.equal(result.error.at, NOW)
+  assert.match(result.error.message, /未完成/)
+  assert.equal(result.chosen, null)
+  assert.equal(send.calls.length, 0)
+})
+
 test('跨楼同文独立：已处理过的楼不阻断另一栋相同原文的楼', async () => {
   const state = history()
   state.attempted.push({ bvid: VIDEO_A.bvid, rootId: '8201', at: NOW - 1 * HOUR, outcome: 'sent' })
