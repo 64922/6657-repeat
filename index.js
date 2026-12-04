@@ -18,7 +18,7 @@ import { createLogin } from './lib/login.mjs'
 import { resolveModel } from './lib/model.mjs'
 import { createBiliClient } from './lib/net.mjs'
 import { resolvePending } from './lib/pending.mjs'
-import { appendRoundRecord, readRecords, recordsFile, recordsSummary, sessionScope } from './lib/records.mjs'
+import { appendRoundRecord, confirmRecordRound, readRecords, recordsFile, recordsSummary, sessionScope } from './lib/records.mjs'
 import { runRound } from './lib/round.mjs'
 import { createSend } from './lib/send.mjs'
 import { createBiliSource } from './lib/source.mjs'
@@ -116,6 +116,7 @@ export function apply(ctx, config = Config({})) {
    * 账号是否已参与，直接跳过（不读凭证、不联网）；其余情况只读楼尾，不发送。
    * client 的时钟用本次维护时间，和 resolvePending 的 24 小时到期判断保持同一时刻。
    */
+  const WARN_PENDING_EVENTS = new Set(['pending-error', 'pending-auth', 'pending-record-error'])
   const maintainPending = async ({ state: current, now: at, persist: save, signal } = {}) => {
     const target = current ?? state
     const uid = target.login?.boundUid ? String(target.login.boundUid) : ''
@@ -129,9 +130,11 @@ export function apply(ctx, config = Config({})) {
       now: at,
       persist: save,
       signal,
+      // 核实成功要把 records.json 里该栋候选从 pending 改成 sent（#20）；#7 的 maintain 不感知。
+      confirmRecord: (entry) => confirmRecordRound({ dir: home.dir, ...entry }),
       // 只记录事件、楼键与错误码；text/link/cookie 都不进日志。
       log: (event) => {
-        const level = event.event === 'pending-error' || event.event === 'pending-auth' ? 'warn' : 'info'
+        const level = WARN_PENDING_EVENTS.has(event.event) ? 'warn' : 'info'
         log(level, `待确认核实 ${event.event} ${event.bvid ?? ''}:${event.rootId ?? ''}${event.code != null ? ` code=${event.code}` : ''}`)
       },
     })

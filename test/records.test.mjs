@@ -6,12 +6,13 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   appendRoundRecord,
   buildRoundRecord,
+  confirmRecordRound,
   normalizeWorkspacePath,
   readRecords,
   recordsFile,
@@ -248,6 +249,60 @@ test('recordsSummary：设置页/status 用的总数与最新轮次摘要', (t) 
     latestId: `${NOW + HOUR}-auto`,
     latestAt: NOW + HOUR + 7,
   })
+})
+
+test('confirmRecordRound：对应轮次的 pending 候选改成 sent 并带 rpid/时间，其他轮次不动', (t) => {
+  const dir = tempDir(t)
+  const file = recordsFile(dir)
+  // 最新一轮：回执 unknown（未确定）→ 候选状态 pending。
+  appendRoundRecord(file, roundResult({
+    sends: [{ bvid: 'BV1recA', rootId: '5001', status: 'unknown', rpid: null, at: NOW + 1000, error: null }],
+    evaluated: [candidate({ status: 'pending' })],
+    picks: [{ bvid: 'BV1recA', rootId: '5001', link: candidate().link, text: '原句跟一句' }],
+  }))
+  // 更早一轮：不含该栋楼，必须保持原样。
+  appendRoundRecord(file, roundResult({
+    startedAt: NOW - 6 * HOUR,
+    finishedAt: NOW - 6 * HOUR + 5000,
+    examined: { videos: 0, roots: 0, threads: 0, candidates: 0, perVideo: [] },
+    picks: [],
+    evaluated: [],
+    sends: [],
+    notSelected: [],
+  }))
+
+  const confirmedAt = NOW + 30_000
+  assert.equal(confirmRecordRound({ dir, bvid: 'BV1recA', rootId: '5001', rpid: '9001', at: confirmedAt }), true)
+
+  const { rounds } = readRecords(file)
+  const latest = rounds.find((round) => round.id === `${NOW}-auto`)
+  const group = latest.groups.find((item) => item.bvid === 'BV1recA')
+  assert.equal(group.rounds[0].status, 'sent', '候选状态从 pending 改成 sent')
+  assert.equal(group.rounds[0].rpid, '9001')
+  // 逐栋回执同步成 sent，确认时间写进回执，页面不会一边 sent 一边 unknown。
+  assert.equal(latest.sends[0].status, 'sent')
+  assert.equal(latest.sends[0].rpid, '9001')
+  assert.equal(latest.sends[0].at, confirmedAt)
+  // 其他轮次完全不动。
+  const older = rounds.find((round) => round.id === `${NOW - 6 * HOUR}-auto`)
+  assert.deepEqual(older.sends, [])
+  assert.deepEqual(older.groups, [])
+})
+
+test('confirmRecordRound：文件缺失、轮次/楼不在或没有 pending 候选时静默返回且不写文件', (t) => {
+  const dir = tempDir(t)
+  const file = recordsFile(dir)
+
+  // 记录文件不存在：视为空记录，不创建文件。
+  assert.equal(confirmRecordRound({ dir, bvid: 'BV1recA', rootId: '5001', rpid: '9001', at: NOW }), false)
+  assert.equal(existsSync(file), false)
+
+  appendRoundRecord(file, roundResult())
+  const before = readFileSync(file, 'utf8')
+  assert.equal(confirmRecordRound({ dir, bvid: 'BV1missing', rootId: '1', rpid: '9001', at: NOW }), false)
+  // 该候选已是 sent，没有 pending 可改：同样静默返回。
+  assert.equal(confirmRecordRound({ dir, bvid: 'BV1recA', rootId: '5001', rpid: '9001', at: NOW }), false)
+  assert.equal(readFileSync(file, 'utf8'), before, '没有命中时不重写文件')
 })
 
 test('旧/坏记录安全回读：缺字段或非法候选被规范化，不阻塞读取', (t) => {

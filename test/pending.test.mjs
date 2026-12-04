@@ -5,12 +5,13 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createEngine } from '../lib/engine.mjs'
 import { readJson, writeJsonAtomic } from '../lib/home.mjs'
 import { resolvePending } from '../lib/pending.mjs'
+import { confirmRecordRound, readRecords, recordsFile } from '../lib/records.mjs'
 import { emptyState, isExcluded, normalizeState, quotaOf } from '../lib/state.mjs'
 
 const NOW = Date.parse('2026-12-03T12:00:00.000Z')
@@ -67,8 +68,9 @@ function makeClient(handler) {
   }
 }
 
-async function callResolve({ state = makeState(), client, uid = UID, now = NOW, signal } = {}) {
+async function callResolve({ state = makeState(), client, uid = UID, now = NOW, signal, confirmRecord } = {}) {
   const persisted = []
+  const events = []
   const result = await resolvePending({
     client,
     uid,
@@ -76,8 +78,40 @@ async function callResolve({ state = makeState(), client, uid = UID, now = NOW, 
     now,
     persist: async (snapshot) => { persisted.push(structuredClone(snapshot)) },
     signal,
+    confirmRecord,
+    log: (event) => events.push(event),
   })
-  return { result, persisted }
+  return { result, persisted, events }
+}
+
+/** 写一条「发送结果未知」的跟楼记录：候选 pending、逐栋回执 unknown。 */
+function seedPendingRecords(dir) {
+  writeFileSync(recordsFile(dir), JSON.stringify({
+    version: 1,
+    rounds: [{
+      id: `${ATTEMPTED_AT}-auto`,
+      mode: 'auto',
+      startedAt: ATTEMPTED_AT,
+      finishedAt: ATTEMPTED_AT + 1000,
+      outcome: 'chosen',
+      reason: '',
+      examined: { videos: 1, roots: 1, threads: 1, candidates: 1, perVideo: [] },
+      groups: [{
+        bvid: BVID,
+        title: '视频甲',
+        target: 20,
+        read: 1,
+        status: 'ok',
+        rounds: [{
+          bvid: BVID, rootId: ROOT_ID, status: 'pending', decision: 'follow', selected: true,
+          text: TEXT, link: LINK, place: 1, rpid: null,
+        }],
+      }],
+      skipCounts: {},
+      sends: [{ bvid: BVID, rootId: ROOT_ID, status: 'unknown', rpid: null, at: ATTEMPTED_AT, error: null }],
+      notSelected: [],
+    }],
+  }), 'utf8')
 }
 
 function makeEngine(state, { maintainPending, now = () => NOW } = {}) {
@@ -120,6 +154,52 @@ test('线程出现专用账号同文回复 → 确认成功，successes 记真�
   assert.deepEqual(state.results.lastSuccess, { at: ctime * 1000, link: LINK, bvid: BVID, rootId: ROOT_ID })
   assert.equal(isExcluded(state, { bvid: BVID, rootId: ROOT_ID }), true)
   assert.ok(persisted.length >= 1)
+})
+
+test('核实成功时同步 records.json：对应轮次的 pending 候选改成 sent 并带 rpid', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'repeat-pending-records-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  seedPendingRecords(dir)
+
+  const state = makeState()
+  const ctime = Math.floor(ATTEMPTED_AT / 1000) + 30
+  const client = makeClient(() => ({ ok: true, replies: [rawReply({ ctime })], complete: true }))
+  const { result } = await callResolve({
+    state,
+    client,
+    confirmRecord: (entry) => confirmRecordRound({ dir, ...entry }),
+  })
+
+  assert.equal(result.confirmed.length, 1)
+  const [round] = readRecords(recordsFile(dir)).rounds
+  const record = round.groups[0].rounds[0]
+  assert.equal(record.status, 'sent', '核实成功后记录里的候选不再是 pending')
+  assert.equal(record.rpid, '9001')
+  // 逐栋回执同样改 sent，记录页不会一边显示 sent、一边显示待确认。
+  assert.equal(round.sends[0].status, 'sent')
+  assert.equal(round.sends[0].rpid, '9001')
+  assert.equal(round.sends[0].at, ctime * 1000)
+})
+
+test('records.json 更新失败只记 warn，不影响核实成功与 state 落盘', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'repeat-pending-records-fail-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  seedPendingRecords(dir)
+
+  const state = makeState()
+  const ctime = Math.floor(ATTEMPTED_AT / 1000) + 30
+  const client = makeClient(() => ({ ok: true, replies: [rawReply({ ctime })], complete: true }))
+  const { result, events, persisted } = await callResolve({
+    state,
+    client,
+    confirmRecord: () => { throw new Error('磁盘只读') },
+  })
+
+  assert.equal(result.confirmed.length, 1, '记录更新失败不能回滚核实结果')
+  assert.equal(state.pending.length, 0)
+  assert.equal(state.successes.length, 1)
+  assert.ok(persisted.length >= 1, 'state 仍要落盘')
+  assert.equal(events.some((event) => event.event === 'pending-record-error'), true, '失败只记 warn 级事件')
 })
 
 test('回复 ctime 比尝试时间早 120 秒以内仍算本次发送（容忍秒级精度与时钟偏差）', async () => {
