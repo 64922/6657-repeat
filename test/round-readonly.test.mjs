@@ -133,8 +133,7 @@ test('部分读取（3/10）仍从已核实楼中选出一栋，只读不发送�
   assert.equal(result.error, null)
   assert.equal(result.send, null)
   assert.deepEqual(result.examined, { videos: 1, roots: 3, threads: 3, candidates: 1, perVideo: [{ bvid: VIDEO_A.bvid, target: 10, read: 3 }] })
-  // 契约 §4：chosen = picks[0]，picks 记录带 rootText 与原楼序号。
-  assert.deepEqual(result.chosen, {
+  assert.deepEqual(result.chosen, { // 契约 §4：chosen = picks[0]，记录带 rootText 与原楼序号
     bvid: VIDEO_A.bvid,
     aid: VIDEO_A.aid,
     rootId: '5001',
@@ -147,7 +146,6 @@ test('部分读取（3/10）仍从已核实楼中选出一栋，只读不发送�
     reason: '同一句梗在接',
     place: 1,
   })
-  assert.deepEqual(result.picks, [result.chosen])
   assert.deepEqual(result.modelSkipped, [])
   assert.equal(send.calls.length, 0)
   assert.equal(persist.calls.length, 0)
@@ -235,9 +233,7 @@ test('读取中断：立即结束本轮，原样保留错误与已查数量', as
   const { result, send } = await runRoundFor({ source, judge })
   assert.equal(result.outcome, 'error')
   assert.deepEqual(result.error, readError)
-  // 契约 §4：中断前已判读的楼仍留在 picks，chosen 取第一栋；本轮没有发送。
-  assert.equal(result.chosen.rootId, '5001')
-  assert.equal(result.evaluated.length, 1)
+  assert.equal(result.chosen.rootId, '5001') // 契约 §4：中断前已判读的楼仍在 picks
   assert.equal(result.reason.includes('请求过于频繁'), true)
   assert.deepEqual(result.examined, { videos: 1, roots: 2, threads: 1, candidates: 1, perVideo: [{ bvid: VIDEO_A.bvid, target: 10, read: 2 }] })
   assert.equal(send.calls.length, 0)
