@@ -16,12 +16,22 @@ function makeDeps(overrides = {}) {
     resume: 0,
     loginStart: 0,
     loginPoll: [],
+    judgeSample: 0,
   }
   const deps = {
     getStatus: async () => { calls.getStatus += 1; return { ok: true, now: 1, marker: 'status' } },
     saveConfig: async (body) => { calls.saveConfig.push(body); return { ok: true, config: { intervalHours: 12 }, revision: 3 } },
     startRun: async (mode) => { calls.startRun.push(mode); return { started: true, mode } },
     resume: async () => { calls.resume += 1; return { ok: true } },
+    judgeSample: async () => {
+      calls.judgeSample += 1
+      return {
+        ok: true,
+        sample: { title: '样例标题', root: '样例主楼', recent: ['样例回复甲', '样例回复乙'] },
+        decision: { follow: true, commonReaction: false, reason: '接梗', evidence: ['样例回复乙'] },
+        model: { provider: 'deepseek-official', model: 'deepseek-flash', source: 'fixed' },
+      }
+    },
     login: {
       async start() { calls.loginStart += 1; return { key: 'KEY', svg: '<svg/>', url: 'https://example.invalid', expiresAt: 123 } },
       async poll(key) { calls.loginPoll.push(key); return { state: 'waiting' } },
@@ -52,7 +62,7 @@ async function request(routes, path, { method = 'GET', body } = {}) {
 test('路由表形状：全部在 /api/6657-repeat 下，buffered，方法受限', () => {
   const { routes } = makeDeps()
   assert.ok(Array.isArray(routes))
-  assert.equal(routes.length, 6)
+  assert.equal(routes.length, 7)
   const expected = [
     ['/api/6657-repeat/status', ['GET']],
     ['/api/6657-repeat/config', ['POST']],
@@ -60,6 +70,7 @@ test('路由表形状：全部在 /api/6657-repeat 下，buffered，方法受限
     ['/api/6657-repeat/resume', ['POST']],
     ['/api/6657-repeat/login/start', ['POST']],
     ['/api/6657-repeat/login/poll', ['GET']],
+    ['/api/6657-repeat/judge/sample', ['POST']],
   ]
   for (const [path, methods] of expected) {
     const route = routes.find((item) => item.path === path)
@@ -213,4 +224,48 @@ test('login/start 抛错折成业务错误；未知路径 404', async () => {
   const body = await response.json()
   assert.equal(body.ok, false)
   assert.match(body.error, /unknown/)
+})
+
+test('POST /judge/sample 空体用内置样例返回判断与模型组合', async () => {
+  const { routes, calls } = makeDeps()
+  const { response, body } = await request(routes, '/api/6657-repeat/judge/sample', { method: 'POST' })
+  assert.equal(response.status, 200)
+  assert.deepEqual(body, {
+    ok: true,
+    sample: { title: '样例标题', root: '样例主楼', recent: ['样例回复甲', '样例回复乙'] },
+    decision: { follow: true, commonReaction: false, reason: '接梗', evidence: ['样例回复乙'] },
+    model: { provider: 'deepseek-official', model: 'deepseek-flash', source: 'fixed' },
+  })
+  assert.equal(calls.judgeSample, 1)
+})
+
+test('POST /judge/sample 模型不可用时返回 {ok:false,error}，仍是 HTTP 200', async () => {
+  const { routes } = makeDeps({
+    judgeSample: async () => ({ ok: false, error: '固定模型不可用；请到「检索与判读」改回跟随或改成可用模型' }),
+  })
+  const { response, body } = await request(routes, '/api/6657-repeat/judge/sample', { method: 'POST' })
+  assert.equal(response.status, 200)
+  assert.deepEqual(body, { ok: false, error: '固定模型不可用；请到「检索与判读」改回跟随或改成可用模型' })
+})
+
+test('POST /judge/sample 判读抛错也折成业务错误，不冒泡', async () => {
+  const { routes } = makeDeps({
+    judgeSample: async () => { throw new Error('模型输出不是合法 JSON 对象') },
+  })
+  const { response, body } = await request(routes, '/api/6657-repeat/judge/sample', { method: 'POST' })
+  assert.equal(response.status, 200)
+  assert.equal(body.ok, false)
+  assert.match(body.error, /合法 JSON/)
+})
+
+test('POST /judge/sample 用的是内置样例：请求体不参与，空体与带体结果一致', async () => {
+  const { routes, calls } = makeDeps()
+  const empty = await request(routes, '/api/6657-repeat/judge/sample', { method: 'POST' })
+  const withBody = await request(routes, '/api/6657-repeat/judge/sample', {
+    method: 'POST',
+    body: { root: '用户塞进来的主评论', follow: false },
+  })
+  assert.deepEqual(withBody.body, empty.body)
+  assert.equal(withBody.body.sample.root, '样例主楼')
+  assert.equal(calls.judgeSample, 2)
 })

@@ -11,7 +11,7 @@ import { findCandidate } from './lib/candidate.mjs'
 import { modelSelectionError, normalizeSettings, validatePatch } from './lib/config.mjs'
 import { createEngine } from './lib/engine.mjs'
 import { pluginHome, readJson, writeJsonAtomic } from './lib/home.mjs'
-import { createJudge } from './lib/judge.mjs'
+import { createJudgeForModel, SAMPLE_JUDGE } from './lib/judge.mjs'
 import { createLogin } from './lib/login.mjs'
 import { resolveModel } from './lib/model.mjs'
 import { createBiliClient } from './lib/net.mjs'
@@ -131,22 +131,26 @@ export function apply(ctx, config = Config({})) {
     }
   }
 
+  /**
+   * 判读依赖的唯一装配点（#13）：真实轮次与样例试判都从这里拿 model + judge，
+   * 保证「页面显示的组合」「样例试判」「真实轮次」用的是同一份解析结果。
+   * 固定模型解析不到时 createJudgeForModel 立刻抛 MODEL_UNAVAILABLE（不读 B 站、不回退）；
+   * 跟随模式缺模型服务时返回调用即抛错的判读函数，让账号核验等前置步骤先报错。
+   */
+  const judgeFor = async () => {
+    const model = await resolveModel(ctx, getConfig())
+    const llm = service('llm')
+    const stream = typeof llm?.stream === 'function' ? llm.stream.bind(llm) : null
+    return { model, judge: createJudgeForModel({ model, stream }) }
+  }
+
   const makeDeps = async ({ signal } = {}) => {
+    // 先解析判读模型：固定模型不可用时立刻结束本轮，不为一次注定失败的判读去读 B 站。
+    const { judge } = await judgeFor()
     // 每轮开始时取一次 cookie；轮内不会被设置页改写（设置不碰凭证）。
     const cookie = await login.cookieHeader()
     const client = createBiliClient({ getCookie: () => cookie })
     const source = createBiliSource({ client })
-    const model = await resolveModel(ctx)
-    const llm = service('llm')
-    const judge = typeof llm?.stream === 'function'
-      ? createJudge({ stream: llm.stream.bind(llm), provider: model.provider, model: model.model })
-      : async () => {
-          // 没有 llm 服务时 fail-closed：轮次记录「判读失败」，不伪造判断。
-          const error = new Error('DSH 没有可用的模型服务（ctx.llm 缺失）')
-          error.code = 'LLM_UNAVAILABLE'
-          error.at = Date.now()
-          throw error
-        }
     const verifyAccount = async () => {
       const result = await login.verify({ signal })
       // 凭证里的账号和绑定账号不一致时不能继续：否则「已参与」判断会看错号。
@@ -329,6 +333,37 @@ export function apply(ctx, config = Config({})) {
     },
   })
 
+  /**
+   * 样例试判（#13）：只调用判读、不读 B 站、不发送、不写 state。
+   * 用内置样例固定输入，这样设置页点一次就能验证「当前模型选择现在能不能判读」；
+   * 失败（模型不可用 / 判读抛错）由路由统一折成 {ok:false,error}。
+   */
+  async function judgeSample() {
+    const { model, judge } = await judgeFor()
+    const decision = await judge({
+      title: SAMPLE_JUDGE.title,
+      root: SAMPLE_JUDGE.root,
+      replies: SAMPLE_JUDGE.replies,
+      threeAuthors: SAMPLE_JUDGE.threeAuthors,
+    })
+    return {
+      ok: true,
+      sample: {
+        title: SAMPLE_JUDGE.title,
+        root: SAMPLE_JUDGE.root,
+        recent: [...SAMPLE_JUDGE.recent],
+      },
+      decision: {
+        follow: decision.follow === true,
+        commonReaction: decision.commonReaction === true,
+        reason: decision.reason,
+        evidence: decision.evidence,
+      },
+      // 只给组合与来源；凭证、token 一律不出现在响应里。
+      model: { provider: model.provider, model: model.model, source: model.source },
+    }
+  }
+
   // ---- HTTP 路由（可选服务：没有 connection 时插件其余功能仍可用） ----
   try {
     // 路由用的登录对象：扫码成功（同 UID 重新登录）要解除自动跟楼的暂停；
@@ -353,6 +388,7 @@ export function apply(ctx, config = Config({})) {
       startRun: (mode) => engine.start(mode),
       resume: () => engine.resume(),
       login: loginForRoutes,
+      judgeSample,
     })
     const install = (scope) => {
       const connection = scope.connection

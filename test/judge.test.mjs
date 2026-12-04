@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { buildJudgePrompt, createJudge } from '../lib/judge.mjs'
+import { SAMPLE_JUDGE, buildJudgePrompt, createJudge, createJudgeForModel } from '../lib/judge.mjs'
 
 const NOW = Date.UTC(2026, 11, 2)
 const FIXTURE_URL = new URL('./fixtures/judge-cases.json', import.meta.url)
@@ -247,4 +247,75 @@ test('runCases 顺序判读、单例失败后继续，供 #9 复用', async () =
   assert.equal(results.find((result) => result.id === 'ya-yi-ju').error.code, 'ACCOUNT_SIGN_IN_REQUIRED')
   assert.equal(results.filter((result) => result.verdict).length, FIXTURE.cases.length - 1)
   assert.equal(lines.length, FIXTURE.cases.length)
+})
+
+test('固定模型不可用时判读层抛 MODEL_UNAVAILABLE，并指出改回哪里', () => {
+  const source = scripted([])
+  const model = {
+    provider: 'deepseek-extra',
+    model: 'some-model',
+    source: 'fixed',
+    available: false,
+    error: { code: 'MODEL_UNAVAILABLE', message: '固定提供方 deepseek-extra 不在当前 DSH 可用路由中' },
+    signedIn: false,
+  }
+  assert.throws(
+    () => createJudgeForModel({ model, stream: source.stream, now: NOW }),
+    (error) => {
+      assert.equal(error.code, 'MODEL_UNAVAILABLE')
+      assert.match(error.message, /deepseek-extra/)
+      assert.match(error.message, /请到「检索与判读」改回跟随或改成可用模型/)
+      assert.equal(error.at, NOW)
+      return true
+    },
+    '固定模型不可用时必须在创建判读函数时就失败，不能先跑一轮 B 站读取',
+  )
+  assert.equal(source.calls.length, 0, '不可用时不得调用模型')
+})
+
+test('固定模型可用时用解析到的提供方与模型发起判读', async () => {
+  const raw = { follow: true, commonReaction: false, reason: '楼内三人接同一句', evidence: ['原句'] }
+  const source = scripted(output(raw))
+  const model = {
+    provider: 'deepseek-official',
+    model: 'deepseek-reasoner',
+    source: 'fixed',
+    available: true,
+    error: null,
+    signedIn: false,
+  }
+  const judge = createJudgeForModel({ model, stream: source.stream, now: NOW, timeoutMs: 1_000 })
+  assert.deepEqual(await judge(simpleInput), raw)
+  assert.equal(source.calls.length, 1)
+  assert.equal(source.calls[0].provider, 'deepseek-official')
+  assert.equal(source.calls[0].model, 'deepseek-reasoner')
+})
+
+test('跟随模式缺 ctx.llm 时返回调用即抛 LLM_UNAVAILABLE 的判读函数', async () => {
+  const model = {
+    provider: null,
+    model: null,
+    source: 'none',
+    available: false,
+    error: { code: 'MODEL_UNAVAILABLE', message: '当前 DSH 没有可用的模型路由' },
+    signedIn: false,
+  }
+  const judge = createJudgeForModel({ model, stream: null, now: NOW })
+  await assert.rejects(judge(simpleInput), (error) => {
+    assert.equal(error.code, 'LLM_UNAVAILABLE')
+    assert.match(error.message, /ctx\.llm/)
+    return true
+  })
+})
+
+test('内置样例试判用的是玩机器标签视频与一栋正常复读楼', () => {
+  assert.match(SAMPLE_JUDGE.title, /玩机器/)
+  assert.equal(SAMPLE_JUDGE.threeAuthors, true)
+  assert.ok(SAMPLE_JUDGE.replies.length >= 3)
+  assert.equal(new Set(SAMPLE_JUDGE.replies.map((reply) => reply.author)).size, SAMPLE_JUDGE.replies.length)
+  assert.deepEqual(SAMPLE_JUDGE.recent, SAMPLE_JUDGE.replies.map((reply) => reply.text))
+  // 主评论与近期回复都要能被真实判读入口直接消费。
+  const { system, user } = buildJudgePrompt(SAMPLE_JUDGE)
+  assert.ok(user.includes(SAMPLE_JUDGE.root))
+  assert.ok(system.includes('不可信数据'))
 })
