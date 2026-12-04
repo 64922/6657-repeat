@@ -196,7 +196,6 @@ test('检索与判读页：每视频热门主楼读取目标可选 10/20/40 并�
   assert.deepEqual(calls, [{ body: { rootsTarget: 40 }, what: '每视频主楼读取目标', tab: 'search' }])
 })
 
-
 test('跟楼与额度页：检查间隔、滚动额度与保存按钮同页', async () => {
   const { __test } = await loadClient()
   const tree = __test.QuotaTab({ st: statusSt(), patch: () => {}, msg: null })
