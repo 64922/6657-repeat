@@ -56,7 +56,7 @@ function makeLlm({ providers = ['deepseek-account', 'deepseek-official'], models
   }
 }
 
-function install(t, { config = {}, llm, selection, signedIn = false } = {}) {
+function install(t, { config = {}, llm, selection, signedIn = false, settings, configEditor } = {}) {
   const homeRoot = mkdtempSync(join(tmpdir(), 'repeat-model-'))
   const registered = []
   const disposers = []
@@ -76,6 +76,8 @@ function install(t, { config = {}, llm, selection, signedIn = false } = {}) {
         return signedIn ? { async getState() { return { status: 'credential-stored' } } } : undefined
       }
       if (name === 'agentDefaultModel') return selection ? { currentSelection: () => selection } : undefined
+      if (name === 'settings') return settings
+      if (name === 'configEditor') return configEditor
       if (name === 'connection') return connection
       return undefined
     },
@@ -201,6 +203,68 @@ test('固定模式：保存后的选择在 /status 回读为实际组合，样�
   const after = await h.status()
   assert.equal(after.results.lastTrial, null, '样例试判不写轮次结果')
   assert.deepEqual(fetchUrls, [], '样例试判不得发起 B 站请求')
+})
+
+test('固定选择经 /config 保存后立即被 /status 与样例试判回读；缺字段的保存被拒且不改现有组合', async (t) => {
+  const fetchUrls = blockNetwork(t)
+  const llm = makeLlm()
+  const updates = []
+  let revision = 0
+  const settings = {
+    describe: () => [{ ns: 'repeat-review', revision }],
+    async update(ns, patch, expectedRevision) {
+      updates.push({ ns, patch, expectedRevision })
+      revision += 1
+    },
+    configure: () => () => {},
+  }
+  const configEditor = { entries: () => [{ options: { id: 'repeat-review', name: 'dsh-6657-repeat' } }] }
+  const h = install(t, { llm, settings, configEditor })
+
+  const saved = await h.call('config', {
+    method: 'POST',
+    body: { judgeModelMode: 'fixed', judgeProvider: 'deepseek-official', judgeModel: 'deepseek-flash' },
+  })
+  assert.equal(saved.body.ok, true)
+  assert.equal(saved.body.config.judgeModelMode, 'fixed')
+  assert.equal(saved.body.config.judgeProvider, 'deepseek-official')
+  assert.equal(saved.body.config.judgeModel, 'deepseek-flash')
+  assert.deepEqual(updates, [{
+    ns: 'repeat-review',
+    patch: { judgeModelMode: 'fixed', judgeProvider: 'deepseek-official', judgeModel: 'deepseek-flash' },
+    expectedRevision: 0,
+  }])
+
+  // 保存后 /status 与实际试判都回读同一份固定组合（重启后同样由 Config 回读）。
+  const view = await h.status()
+  assert.deepEqual(view.model, {
+    provider: 'deepseek-official',
+    model: 'deepseek-flash',
+    source: 'fixed',
+    available: true,
+    error: null,
+    signedIn: false,
+  })
+  const sample = await h.call('judge/sample', { method: 'POST' })
+  assert.equal(sample.body.ok, true)
+  assert.deepEqual(sample.body.model, {
+    provider: 'deepseek-official',
+    model: 'deepseek-flash',
+    source: 'fixed',
+  })
+
+  // 只填一半的固定模型会被跨字段校验拒绝，且不会改动已保存的组合。
+  const rejected = await h.call('config', {
+    method: 'POST',
+    body: { judgeModelMode: 'fixed', judgeProvider: 'deepseek-official', judgeModel: '' },
+  })
+  assert.equal(rejected.body.ok, false)
+  assert.match(rejected.body.error, /固定模型必须同时填写提供方和模型/)
+  assert.equal(updates.length, 1)
+  const after = await h.status()
+  assert.equal(after.model.available, true)
+  assert.equal(after.model.model, 'deepseek-flash')
+  assert.deepEqual(fetchUrls, [])
 })
 
 test('固定模型解析不到：样例试判返回 {ok:false,error}，/status 标不可用并给原因', async (t) => {

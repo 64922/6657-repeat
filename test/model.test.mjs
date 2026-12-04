@@ -101,6 +101,21 @@ test('跟随模式：已登录但账号路由未注册时仍用默认选择，so
   assert.equal(model.signedIn, true)
 })
 
+test('跟随模式：默认选择的提供方未注册时退回 deepseek-official', async () => {
+  const ctx = fakeCtx({
+    providers: ['deepseek-official'],
+    selection: { provider: 'deepseek-account', model: 'deepseek-pro' },
+  })
+  assert.deepEqual(await resolveModel(ctx, FOLLOW), {
+    provider: 'deepseek-official',
+    model: 'deepseek-flash',
+    source: 'fallback',
+    available: true,
+    error: null,
+    signedIn: false,
+  })
+})
+
 test('跟随模式完全没有可用路由时不可用、source 为 none，且不抛错', async () => {
   const model = await resolveModel(fakeCtx({ providers: [] }), FOLLOW)
   assert.equal(model.source, 'none')
