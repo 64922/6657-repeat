@@ -113,6 +113,8 @@ test('设置页有四个页签：role=tablist/tab/tabpanel 且 aria 关联完整
   assert.equal(tablist.length, 1, '页签条必须是 role=tablist')
   const tabs = find(tree, node => node.props && node.props.role === 'tab')
   assert.deepEqual(tabs.map(tab => text(tab).trim()), ['运行', '检索与判读', '跟楼与额度', '账号与诊断'])
+  // 用真正的 <button> 承载页签：键盘 Tab 能依次聚焦，不需要自定义键盘处理。
+  for (const tab of tabs) assert.equal(tab.props.type, 'button')
 
   const selected = tabs.filter(tab => tab.props['aria-selected'] === 'true')
   assert.equal(selected.length, 1, '同一时间只能选中一个页签')
@@ -256,4 +258,10 @@ test('主按钮与开关只用宿主主题 token，不再写死白字', () => {
   assert.equal(/color:#fff\b/i.test(text), false, '整份样式里不应再出现写死的白字')
   assert.equal(/background:var\(--dsw-alias-brand-primary/.test(text), false, '品牌底色不能当按钮/开关背景')
   assert.equal(/outline:\s*none/i.test(text), false, '焦点交由宿主 :focus-visible，不关掉焦点环')
+
+  // 选中页签要有肉眼可见的状态：主题色下划线 + 加粗。
+  const selected = /\[data-rp-tab\]\[aria-selected=true\]\{([^}]*)\}/.exec(text)
+  assert.ok(selected, '找不到选中页签的样式')
+  assert.match(selected[1], /border-bottom-color:var\(--dsw-alias-brand-primary,/)
+  assert.match(selected[1], /font-weight:500/)
 })
