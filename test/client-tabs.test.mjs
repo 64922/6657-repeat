@@ -397,3 +397,28 @@ test('主按钮与开关只用宿主主题 token，不再写死白字', () => {
   assert.match(selected[1], /border-bottom-color:var\(--dsw-alias-brand-primary,/)
   assert.match(selected[1], /font-weight:500/)
 })
+
+test('跟楼与额度页：每轮跟楼上限 1/2/3 选择，点选即保存 roundLimit', async () => {
+  const { __test } = await loadClient()
+  const base = statusSt()
+  const st = statusSt({ config: { ...base.config, roundLimit: 2 } })
+  const calls = []
+  const tree = __test.QuotaTab({
+    st, patch: (body, what, tab) => calls.push({ body, what, tab }), msg: null,
+  })
+  const out = text(tree)
+
+  assert.match(out, /每轮跟楼上限/)
+  const options = find(tree, node => node.props
+    && node.props['data-rp-btn'] !== undefined
+    && /^[123] 栋$/.test(text(node).trim()))
+  assert.deepEqual(options.map(option => text(option).trim()), ['1 栋', '2 栋', '3 栋'])
+  // 当前值 2 栋必须可辨：主按钮样式 + aria-pressed，键盘/读屏都能看出选中项。
+  const pressed = options.filter(option => option.props['aria-pressed'] === 'true')
+  assert.equal(pressed.length, 1)
+  assert.equal(text(pressed[0]).trim(), '2 栋')
+  assert.equal(pressed[0].props['data-primary'], '')
+
+  options[0].props.onClick()
+  assert.deepEqual(calls, [{ body: { roundLimit: 1 }, what: '每轮跟楼上限', tab: 'quota' }])
+})

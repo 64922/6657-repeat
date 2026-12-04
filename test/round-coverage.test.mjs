@@ -219,7 +219,7 @@ test('普通未命中分类：楼尾过旧与常见反应各计 1，模型跳过
 
   assert.equal(result.skipCounts['tail-too-old'], 1)
   assert.equal(result.skipCounts['common-reaction'], 1, '常见反应缺少三人证据按硬规则计数')
-  assert.equal(result.skipCounts['model-skip'] ?? 0, 0, 'model-skip 归 #16，本工单不计数')
+  assert.equal(result.skipCounts['model-skip'], 1, '只有“模型判断不跟”进 model-skip；常见反应缺证据已在 common-reaction 计数')
   assert.equal(result.modelSkipped.length, 2, '模型跳过仍保留在旧展示字段')
 })
 
@@ -288,5 +288,9 @@ test('已参与、预览不足、楼尾转向、同人连发、实际提及不�
     mention: 1,
     'read-error': 0,
     'no-roots': 0,
+    // #16 负责的三类未命中，与 #14 的普通桶共用同一份 skipCounts。
+    'model-skip': 0,
+    quota: 0,
+    'round-limit': 0,
   })
 })

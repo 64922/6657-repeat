@@ -214,3 +214,56 @@ test('规则摘要优先渲染 status.rules；缺失时回退本地兜底文案'
   assert.match(fallback, /最多成功跟 2 栋/)
   assert.match(fallback, /48 小时/)
 })
+
+test('只读试跑结果区按顺序展示拟跟楼、原文、原楼与判读，并列出未选原因', async () => {
+  const { __test } = await loadClient()
+  const st = resultsSt()
+  st.results.lastTrial = {
+    mode: 'readonly', outcome: 'would', finishedAt: NOW,
+    examined: { videos: 2, roots: 3, threads: 3, candidates: 3, perVideo: [] },
+    picks: [
+      { bvid: 'BVa', rootId: '11', link: 'https://example.invalid/a#reply11', text: '第一栋原句', reason: '楼尾仍在接同一句', evidence: ['两条独立账号复读'] },
+      { bvid: 'BVb', rootId: '22', link: 'https://example.invalid/b#reply22', text: '第二栋原句', reason: '跨视频第二新', evidence: [] },
+    ],
+    notSelected: [
+      { bvid: 'BVa', rootId: '12', reason: '同一视频已有更新的楼尾' },
+      { bvid: 'BVb', rootId: '23', reason: '超出每轮上限' },
+    ],
+    chosen: { link: 'https://example.invalid/a#reply11', text: '第一栋原句' },
+    reason: '只读试跑：按楼尾从新到旧选出 2 栋拟跟，不会发送',
+    modelSkipped: [], error: null, send: null,
+  }
+  const out = text(__test.ResultsSection({ st }))
+
+  assert.match(out, /本轮拟跟顺序/)
+  assert.match(out, /第一栋原句/)
+  assert.match(out, /第二栋原句/)
+  assert.match(out, /https:\/\/example\.invalid\/a#reply11/)
+  assert.match(out, /判读：楼尾仍在接同一句/)
+  assert.match(out, /证据：两条独立账号复读/)
+  assert.equal(out.indexOf('第一栋原句') < out.indexOf('第二栋原句'), true, '按宿主给的拟跟顺序展示')
+
+  assert.match(out, /未选原因/)
+  assert.match(out, /同一视频已有更新的楼尾/)
+  assert.match(out, /超出每轮上限/)
+})
+
+test('额度用尽时结果区仍展示「本来会跟的第一栋」并说明原因', async () => {
+  const { __test } = await loadClient()
+  const st = resultsSt()
+  st.results.lastTrial = {
+    mode: 'readonly', outcome: 'quota', finishedAt: NOW,
+    examined: { videos: 1, roots: 1, threads: 1, candidates: 1, perVideo: [] },
+    picks: [],
+    notSelected: [{ bvid: 'BVa', rootId: '11', reason: '剩余额度不足' }],
+    chosen: { link: 'https://example.invalid/a#reply11', text: '本来会跟的原句' },
+    reason: '额度已用尽（24 小时内上限 3 栋，已成功 3、待确认 0）；自动模式会跳过本轮，只读试跑仍展示原本会选的楼',
+    modelSkipped: [], error: null, send: null,
+  }
+  const out = text(__test.ResultsSection({ st }))
+
+  assert.match(out, /原本会选/)
+  assert.match(out, /本来会跟的原句/)
+  assert.match(out, /剩余额度不足/)
+  assert.match(out, /额度已用尽/)
+})
