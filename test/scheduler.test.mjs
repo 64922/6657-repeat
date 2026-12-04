@@ -147,6 +147,11 @@ test('pauseFromResult：auth / verification 暂停，rate-limit 与 unknown 不�
     { kind: 'wrong-account', reason: '登录账号与绑定账号不一致', at: NOW },
   )
   assert.equal(paused({ kind: 'auth', code: 'ACCOUNT_CHANGED', message: '账号变了' }).kind, 'wrong-account')
+  // 宿主缺少凭据服务：恢复方式是换 profile/装服务，不是重新扫码，必须单独成一类暂停。
+  assert.deepEqual(
+    paused({ kind: 'auth', code: 'CREDENTIALS_UNAVAILABLE', message: 'DSH 缺少凭据服务，已暂停绑定与发送', at: NOW }),
+    { kind: 'credentials', reason: 'DSH 缺少凭据服务，已暂停绑定与发送', at: NOW },
+  )
   assert.deepEqual(
     paused({ kind: 'verification', code: -352, message: '需要人工验证', at: NOW }),
     { kind: 'verification', reason: '需要人工验证', at: NOW },
@@ -229,6 +234,7 @@ test('自动轮错误映射：auth→登录过期、错号→账号不一致、�
     // [错误, 期望 paused.kind, 期望 notBefore]
     [{ kind: 'auth', code: -101, message: '登录已过期，请重新扫码', at: NOW }, 'login-expired', null],
     [{ kind: 'auth', code: 'ACCOUNT_MISMATCH', message: '登录账号与绑定账号不一致', at: NOW }, 'wrong-account', null],
+    [{ kind: 'auth', code: 'CREDENTIALS_UNAVAILABLE', message: 'DSH 缺少凭据服务，已暂停绑定与发送', at: NOW }, 'credentials', null],
     [{ kind: 'verification', code: -352, message: '需要人工验证', at: NOW }, 'verification', null],
     [{ kind: 'rate-limit', code: -412, message: '请求被拦截', retryAfterMs: 90_000, at: NOW }, null, NOW + 90_000],
     [{ kind: 'rate-limit', code: -509, message: '请求过于频繁', at: NOW }, null, null],
@@ -394,7 +400,7 @@ test('/config 首次开启：保存后立即触发 checkDue，不必等 60 秒 t
 
   const configRoute = registered.find((route) => route.path === '/api/6657-repeat/config')
   assert.ok(configRoute, '缺少 /config 路由')
-  // 首次开启由保存路径立即 checkDue：没有凭证时 verifyAccount 直接报 auth，不联网。
+  // 首次开启由保存路径立即 checkDue：没有凭据服务时 verifyAccount 直接报 CREDENTIALS_UNAVAILABLE，不联网。
   const response = await configRoute.fetch(new Request('http://127.0.0.1/api/6657-repeat/config', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -407,14 +413,15 @@ test('/config 首次开启：保存后立即触发 checkDue，不必等 60 秒 t
   await until(() => readState()?.auto?.lastOutcome != null, '保存配置后的自动检查')
   const state = readState()
   assert.equal(state.auto.lastOutcome, 'error')
-  assert.equal(state.auto.paused.kind, 'login-expired')
+  assert.equal(state.auto.paused.kind, 'credentials')
+  assert.match(state.auto.paused.reason, /缺少凭据服务/)
   assert.equal(state.results.lastAuto.mode, 'auto')
   assert.equal(state.results.lastAuto.send, null)
   // 全程没有依赖 60 秒定时器。
   assert.equal(timers.length, 1)
 })
 
-test('index 装配：启动 tick 到期即跑一轮；无凭证时暂停登录过期，之后 tick 不再起新轮', async (t) => {
+test('index 装配：启动 tick 到期即跑一轮；无凭据服务时暂停凭据并停止后续轮次', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'repeat-tick-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const timers = []
@@ -431,7 +438,7 @@ test('index 装配：启动 tick 到期即跑一轮；无凭证时暂停登录�
     fiber: {},
   }
 
-  // 启用 + 从未检查 ⇒ 启动那次 tick 就到期；没有凭证时 verifyAccount 直接失败，不联网。
+  // 启用 + 从未检查 ⇒ 启动那次 tick 就到期；没有凭据服务时 verifyAccount 直接失败，不联网。
   apply(ctx, Config({ autoEnabled: true, dshHome: root }))
   assert.deepEqual(timers.map((timer) => timer.ms), [60_000])
 
@@ -446,7 +453,7 @@ test('index 装配：启动 tick 到期即跑一轮；无凭证时暂停登录�
   await until(() => readState()?.auto?.lastOutcome != null, '启动 tick 自动检查')
   const saved = readState()
   assert.equal(saved.auto.lastOutcome, 'error')
-  assert.equal(saved.auto.paused.kind, 'login-expired')
+  assert.equal(saved.auto.paused.kind, 'credentials')
   assert.ok(Math.abs(Date.now() - saved.auto.lastCheckStartedAt) < 10_000)
   assert.equal(saved.results.lastAuto.mode, 'auto')
 
