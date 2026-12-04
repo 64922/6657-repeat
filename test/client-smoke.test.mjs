@@ -157,7 +157,7 @@ test('client.js 控制在 1600 行内（ADR 0004 放宽单文件上限，配合�
 })
 
 test('package.json 元数据：client 导出、dsh.client、qrcode 依赖与版本', () => {
-  assert.equal(packageJson.version, '0.2.0')
+  assert.equal(packageJson.version, '1.0.0')
   assert.equal(packageJson.exports['./client'], './client.js')
   assert.equal(packageJson.exports['./icon'], './icon.svg')
   assert.equal(packageJson.dsh.client.platform, 'web')

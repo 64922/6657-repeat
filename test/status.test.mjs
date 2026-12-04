@@ -70,7 +70,7 @@ function makeStatus({
     login: fakeLogin,
     engine,
     state,
-    version: '0.2.0',
+    version: '1.0.0',
     settingsInfo: async () => settings,
     errors,
     now,
@@ -104,7 +104,7 @@ test('/status 覆盖 ARCH §6 的全部字段并给出实际额度', async () =>
   assert.equal(view.ok, true)
   assert.equal(view.now, NOW)
   assert.deepEqual(view.plugin, {
-    version: '0.2.0',
+    version: '1.0.0',
     node: process.version,
     dshHome: HOME.base,
     stateDir: HOME.dir,

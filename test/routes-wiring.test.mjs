@@ -191,7 +191,7 @@ test('apply 装配：最小假 ctx 下注册工具/路由/自带设置页，状�
   assert.equal(view.config.intervalHours, 6)
   assert.equal(view.plugin.dshHome, resolve(homeRoot))
   assert.equal(view.plugin.stateDir, resolve(stateDir))
-  assert.equal(view.plugin.version, '0.2.0')
+  assert.equal(view.plugin.version, '1.0.0')
   assert.equal(view.account.bound.uid, '10001')
 
   // 保存配置：走 ctx.settings.update + revision 校验，之后 status 能立即回读。
@@ -387,7 +387,7 @@ test('apply 装配：登录轮询成功（同 UID）回调 engine.onLoginVerifie
   const diagnosticsRoute = registered.find((route) => route.path === '/api/6657-repeat/diagnostics')
   const report = await (await diagnosticsRoute.fetch(new Request(`${API}/diagnostics`))).json()
   assert.equal(report.ok, true)
-  assert.match(report.text, /插件版本：0\.2\.0/)
+  assert.match(report.text, /插件版本：1\.0\.0/)
   assert.match(report.text, new RegExp(`UID ${UID.slice(0, 3)}\\*\\*\\*${UID.slice(-3)}`))
   assert.deepEqual(report.checks.map((check) => check.id), ['credentials', 'settings', 'state-dir', 'llm', 'account', 'node'])
   assert.equal(JSON.stringify(report).includes('SESS-LOGIN'), false, '诊断不能带出凭证值')
