@@ -60,16 +60,28 @@ window.__ModuleLoader__.load({
       'wrong-account': '扫码账号与绑定账号不一致',
       verification: '需要人工验证',
     }
-    const NUMBER_FIELDS = [
-      ['intervalHours', '检查间隔', '小时'],
-      ['dailyLimit', '滚动 24 小时额度', '栋'],
-      ['lookbackHours', '回看窗口', '小时'],
+    // 页签只负责把已有分区按使用目的重新分组，不新增配置字段（#11）。
+    const TAB_ITEMS = [
+      ['run', '运行'],
+      ['search', '检索与判读'],
+      ['quota', '跟楼与额度'],
+      ['account', '账号与诊断'],
     ]
+    const NUMBER_FIELDS = {
+      intervalHours: { label: '检查间隔', unit: '小时' },
+      dailyLimit: { label: '滚动 24 小时额度', unit: '栋' },
+      lookbackHours: { label: '回看窗口', unit: '小时' },
+    }
 
     const CSS = `
 [data-rp-page]{display:flex;flex-direction:column;gap:12px;max-width:720px;color:var(--dsw-alias-label-primary,inherit);}
 [data-rp-title]{margin:0;font-size:16px;line-height:24px;font-weight:500;}
 [data-rp-intro],[data-rp-note]{margin:0;font-size:14px;line-height:22px;color:var(--dsw-alias-label-tertiary,#7d828a);}
+[data-rp-tabs]{display:flex;flex-wrap:wrap;gap:2px;border-bottom:0.5px solid var(--dsw-alias-border-l2,#0002);}
+[data-rp-tab]{appearance:none;background:none;border:none;border-bottom:2px solid transparent;margin-bottom:-1px;padding:8px 10px;border-radius:6px 6px 0 0;font:inherit;font-size:13px;line-height:18px;color:var(--dsw-alias-label-secondary,#5b6068);cursor:pointer;}
+[data-rp-tab]:hover{color:var(--dsw-alias-label-primary,inherit);background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.08));}
+[data-rp-tab][aria-selected=true]{color:var(--dsw-alias-label-primary,inherit);font-weight:500;border-bottom-color:var(--dsw-alias-brand-primary,#4c8dff);}
+[data-rp-panel]{display:flex;flex-direction:column;gap:12px;}
 [data-rp-section]{display:flex;flex-direction:column;gap:4px;margin-top:8px;}
 [data-rp-h]{margin:8px 0 0;font-size:14px;line-height:20px;font-weight:500;}
 [data-rp-row]{display:flex;align-items:center;justify-content:space-between;gap:24px;padding:16px 0;border-bottom:0.5px solid var(--dsw-alias-border-l2,#0002);}
@@ -80,13 +92,21 @@ window.__ModuleLoader__.load({
 [data-rp-inline]{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
 [data-rp-input]{box-sizing:border-box;width:120px;padding:6px 8px;border-radius:6px;font:inherit;font-size:13px;color:inherit;background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.08));border:1px solid var(--dsw-alias-border-l2,#0002);}
 [data-rp-input][data-wide]{width:280px;max-width:100%;}
-[data-rp-btn]{padding:6px 12px;border-radius:6px;font:inherit;font-size:13px;cursor:pointer;color:inherit;background:var(--dsw-alias-bg-layer-4,rgba(128,128,128,.14));border:1px solid var(--dsw-alias-border-l2,#0002);}
+/* 主按钮与开关的颜色一律取宿主主题 token：品牌底色在深色主题下是近白，
+   写死前景色会让文字/圆点变成白块（ADR 0004）。 */
+[data-rp-btn]{padding:6px 12px;border-radius:6px;font:inherit;font-size:13px;cursor:pointer;color:var(--dsw-alias-label-primary,inherit);background:var(--dsw-alias-bg-layer-4,rgba(128,128,128,.14));border:1px solid var(--dsw-alias-border-l2,#0002);}
 [data-rp-btn]:disabled{cursor:default;opacity:.55;}
-[data-rp-btn][data-primary]{background:var(--dsw-alias-brand-primary,#4c8dff);border-color:transparent;color:#fff;}
+[data-rp-btn][data-primary]{background:var(--dsw-alias-button-primary-fill,#0f1115);border-color:transparent;color:var(--dsw-alias-label-primary-foreground,#fff);}
+[data-rp-btn][data-primary]:not(:disabled):hover{background:var(--dsw-alias-button-primary-hover,#2b2f36);}
+/* 禁用态用宿主给主按钮的弱化底色，文字回到正文色；仍用前景色会在这两个主题里看不清。 */
+[data-rp-btn][data-primary]:disabled{opacity:1;background:var(--dsw-alias-button-primary-dimmed,#e5e7eb);color:var(--dsw-alias-label-primary,#0f1115);}
 [data-rp-switch]{position:relative;flex:none;width:38px;height:22px;padding:0;border:none;border-radius:11px;cursor:pointer;background:var(--dsw-alias-bg-layer-4,rgba(128,128,128,.25));}
-[data-rp-switch][data-on]{background:var(--dsw-alias-brand-primary,#4c8dff);}
-[data-rp-switch] i{position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:left .15s;}
-[data-rp-switch][data-on] i{left:19px;}
+[data-rp-switch]:disabled{cursor:default;opacity:.5;}
+[data-rp-switch][data-on]{background:var(--dsw-alias-button-primary-fill,#0f1115);}
+/* 关闭态圆点用正文色（浅色近黑、深色近白），在灰色轨道上两种主题都能看见；
+   开启态圆点用前景色，与品牌轨道一深一浅。 */
+[data-rp-switch] i{position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:var(--dsw-alias-label-primary,#0f1115);transition:left .15s;}
+[data-rp-switch][data-on] i{left:19px;background:var(--dsw-alias-label-primary-foreground,#fff);}
 [data-rp-badge]{display:inline-block;padding:2px 8px;border-radius:10px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#5b6068);background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.1));}
 [data-rp-badge][data-tone=good]{color:var(--dsw-alias-label-primary,inherit);background:var(--dsw-alias-bg-layer-3,rgba(127,127,127,.18));}
 [data-rp-badge][data-tone=warn]{color:var(--dsw-alias-label-primary,inherit);background:var(--dsw-alias-bg-layer-3,rgba(127,127,127,.18));}
@@ -102,6 +122,9 @@ window.__ModuleLoader__.load({
 [data-rp-link]{color:var(--dsw-alias-brand-primary,#4c8dff);text-decoration:none;word-break:break-all;}
 [data-rp-rules]{margin:0;padding-left:18px;font-size:12px;line-height:20px;color:var(--dsw-alias-label-secondary,#5b6068);}
 `
+    // 焦点样式交给宿主自己的 :focus-visible，这里不写 outline；禁用按钮/开关无法聚焦，
+    // 自然也不会出现焦点环（ADR 0004）。
+
     function fmtTime(value) {
       const at = Number(value)
       if (!Number.isFinite(at) || at <= 0) return '—'
@@ -132,6 +155,8 @@ window.__ModuleLoader__.load({
       const status = account && account.status ? account.status : 'none'
       return { text: BADGE_TEXT[status] || '状态未知', tone: status === 'ok' ? 'good' : status === 'none' ? '' : 'warn' }
     }
+
+    // ===== 共用组件：行、分区、徽标、按钮、开关、数字输入、消息行 =====
     function ExtLink({ href, children }) {
       if (!href) return null
       return h('a', { 'data-rp-link': '', href, target: '_blank', rel: 'noreferrer' }, children || href)
@@ -151,6 +176,18 @@ window.__ModuleLoader__.load({
         title ? h('h3', { 'data-rp-h': '' }, title) : null,
         children)
     }
+    function Msg({ msg }) {
+      if (!msg || !msg.text) return null
+      return h('p', { 'data-rp-msg': '', 'data-tone': msg.tone || undefined }, msg.text)
+    }
+    function Button({ primary, children, ...props }) {
+      return h('button', {
+        type: 'button',
+        'data-rp-btn': '',
+        'data-primary': primary ? '' : undefined,
+        ...props,
+      }, children)
+    }
     function Switch({ on, onChange, disabled }) {
       return h('button', {
         type: 'button',
@@ -163,6 +200,68 @@ window.__ModuleLoader__.load({
         onClick: () => { if (!disabled) onChange(!on) },
       }, h('i'))
     }
+    function NumberInput({ value, onChange, onCommit }) {
+      return h('input', {
+        'data-rp-input': '',
+        type: 'number',
+        min: 1,
+        step: 1,
+        value,
+        onChange: e => onChange(e.target.value),
+        onBlur: onCommit,
+        onKeyDown: e => { if (e.key === 'Enter') { e.preventDefault(); onCommit() } },
+      })
+    }
+    function NumberField({ form, fieldKey }) {
+      const meta = NUMBER_FIELDS[fieldKey]
+      return h('label', { 'data-rp-inline': '' },
+        h('span', { 'data-rp-label': '' }, meta.label),
+        h(NumberInput, {
+          value: form.draft ? form.draft[fieldKey] : '',
+          onChange: value => form.setDraft(old => ({ ...(old || {}), [fieldKey]: value })),
+          onCommit: () => form.saveOne(fieldKey),
+        }),
+        h('span', { 'data-rp-label': '' }, meta.unit))
+    }
+
+    /**
+     * 数字设置项的本地草稿与提交。
+     * 为什么草稿留在本地：/status 每 5 秒轮询一次，直接受控会把正在输入的值冲掉。
+     */
+    function useNumberForm(cfg, keys, tab, patch) {
+      const [draft, setDraft] = React.useState(null)
+      const [error, setError] = React.useState('')
+      React.useEffect(() => {
+        if (draft !== null) return
+        const next = {}
+        for (const key of keys) next[key] = String(cfg[key] ?? '')
+        setDraft(next)
+      }, [cfg, draft, keys])
+      const check = (key) => {
+        const value = Number(draft ? draft[key] : '')
+        if (!Number.isSafeInteger(value) || value <= 0) {
+          setError(NUMBER_FIELDS[key].label + '必须是正整数')
+          return null
+        }
+        setError('')
+        return value
+      }
+      const saveOne = (key) => {
+        const value = check(key)
+        if (value !== null) patch({ [key]: value }, NUMBER_FIELDS[key].label, tab)
+      }
+      const saveAll = () => {
+        const body = {}
+        for (const key of keys) {
+          const value = check(key)
+          if (value === null) return
+          body[key] = value
+        }
+        patch(body, '运行参数', tab)
+      }
+      return { draft, setDraft, error, saveOne, saveAll }
+    }
+
     /** null = 还没读到；[] = 读到了空。轮询在运行中加速到 2 秒。 */
     function useStatus() {
       const [st, setSt] = React.useState(null)
@@ -187,6 +286,169 @@ window.__ModuleLoader__.load({
         jget('/status').then(data => { if (data && data.ok) setSt(data) }).catch(() => {})
       }
       return [st, setSt, fails, refresh]
+    }
+
+    // ===== 页签外壳：标题、简介、页签条与内容区 =====
+    function SettingsShell({ tab, onTab, note, children }) {
+      return h('div', { 'data-rp-page': '' },
+        h('h2', { 'data-rp-title': '' }, '自动跟楼'),
+        h('p', { 'data-rp-intro': '' }, '先用只读试跑确认选楼理由，再决定是否启用无人值守检查。判读复用 DSH 已登录的 DeepSeek，不额外配置模型凭证。'),
+        note ? h('p', { 'data-rp-note': '' }, note) : null,
+        h('div', { 'data-rp-tabs': '', role: 'tablist', 'aria-label': '自动跟楼设置' },
+          TAB_ITEMS.map(([key, label]) => h('button', {
+            key,
+            type: 'button',
+            role: 'tab',
+            id: 'rp-tab-' + key,
+            'data-rp-tab': '',
+            'aria-selected': tab === key ? 'true' : 'false',
+            'aria-controls': 'rp-panel-' + key,
+            onClick: () => onTab(key),
+          }, label))),
+        h('div', {
+          'data-rp-panel': '',
+          role: 'tabpanel',
+          id: 'rp-panel-' + tab,
+          'aria-labelledby': 'rp-tab-' + tab,
+        }, children))
+    }
+
+    // ===== 运行页：启用开关、两种运行操作、进度与最近结果 =====
+    function RunTab({ st, patch, optim, msg, refresh }) {
+      const cfg = st.config || {}
+      const account = st.account || {}
+      const running = st.running || null
+      const schedule = st.schedule || {}
+      const paused = schedule.paused || null
+      const runningAuto = Boolean(running && running.mode === 'auto')
+      const runningTrial = Boolean(running && running.mode === 'readonly')
+      const enabled = 'autoEnabled' in optim ? optim.autoEnabled : Boolean(cfg.autoEnabled)
+      const [runMsg, setRunMsg] = React.useState('')
+      const run = async (mode) => {
+        setRunMsg('')
+        try {
+          const r = await jpost('/run', { mode })
+          if (r && r.ok) setRunMsg('已开始' + (mode === 'auto' ? '自动检查' : '只读试跑') + '，进度会在几秒内刷新')
+          else setRunMsg((r && r.error) || '未能启动本轮')
+        } catch (e) {
+          setRunMsg(String(e && e.message ? e.message : e))
+        }
+      }
+      // 已经在 DSH 设置外处理完暂停原因（重新扫码 / 通过平台验证）后手动恢复。
+      const resume = async () => {
+        setRunMsg('')
+        try {
+          const r = await jpost('/resume', {})
+          if (r && r.ok) {
+            setRunMsg('已恢复：下一次检查按原计划进行')
+            if (refresh) refresh()
+          } else {
+            setRunMsg((r && r.error) || '恢复失败')
+          }
+        } catch (e) {
+          setRunMsg(String(e && e.message ? e.message : e))
+        }
+      }
+      const progress = running && running.progress
+      const hint = '专用账号 ' + (account.bound && account.bound.nickname ? account.bound.nickname : (account.bound ? 'UID ' + account.bound.uid : '未绑定'))
+        + ' · 滚动 24 小时最多成功跟 ' + (cfg.dailyLimit || 0) + ' 栋 · 首次开启会立即检查'
+      return h(React.Fragment, null,
+        h(Section, { title: '运行控制' },
+          h(Row, { label: '启用自动跟楼', desc: hint },
+            h(Switch, { on: enabled, onChange: value => patch({ autoEnabled: value }, '自动跟楼开关', 'run') })),
+          paused ? h('div', { 'data-rp-pause': '' },
+            h('div', { 'data-rp-label': '' }, '自动跟楼已暂停：' + (PAUSE_TEXT[paused.kind] || '需要处理')),
+            h('div', { 'data-rp-desc': '' },
+              (paused.reason || '处理完下面的原因后点「已处理，恢复」。') + (paused.at ? '（' + fmtTime(paused.at) + '）' : '')),
+            h(Button, { onClick: resume }, '已处理，恢复')) : null,
+          h('div', { 'data-rp-inline': '' },
+            enabled ? h(Button, {
+              primary: true,
+              disabled: Boolean(running),
+              onClick: () => run('auto'),
+            }, runningAuto ? '自动检查中…' : '立即检查') : null,
+            h(Button, {
+              disabled: Boolean(running),
+              onClick: () => run('readonly'),
+            }, runningAuto ? '自动检查中…' : runningTrial ? '试跑进行中…' : '只读试跑')),
+          running ? h('div', { 'data-rp-progress': '' },
+            '运行中：' + (PHASE_TEXT[running.progress && running.progress.phase] || (running.progress && running.progress.message) || '准备中')
+              + (progress ? ' · 视频 ' + (progress.videos || 0) + '/' + (progress.videosTotal || 0)
+                + ' · 主楼 ' + (progress.roots || 0) + ' · 楼尾 ' + (progress.threads || 0) : ''),
+            running.maySend ? ' · 本轮可能发送，公开回复最多 1 栋' : ' · 只读试跑，不会发送') : null,
+          h(Msg, { msg }),
+          runMsg ? h('p', { 'data-rp-msg': '' }, runMsg) : null),
+        h(ResultsSection, { st }))
+    }
+
+    // ===== 检索与判读页：模型、回看窗口与规则摘要 =====
+    function SearchTab({ st, patch, msg }) {
+      const cfg = st.config || {}
+      const form = useNumberForm(cfg, ['lookbackHours'], 'search', patch)
+      return h(React.Fragment, null,
+        h(ModelSection, { st }),
+        h(Section, { title: '回看窗口' },
+          h(Row, {
+            label: '只看最近多久的楼尾',
+            desc: '楼尾最后一句超出这个窗口就不参与判读；改完按回车或失焦即保存。',
+          },
+            h('div', { 'data-rp-inline': '' },
+              h(NumberField, { form, fieldKey: 'lookbackHours' }),
+              h(Button, { primary: true, onClick: form.saveAll }, '保存'))),
+          form.error ? h('p', { 'data-rp-msg': '', 'data-tone': 'warn' }, form.error) : null,
+          h(Msg, { msg })),
+        h(RulesSection, { st }))
+    }
+
+    // ===== 跟楼与额度页：检查间隔与滚动 24 小时额度 =====
+    function QuotaTab({ st, patch, msg }) {
+      const cfg = st.config || {}
+      const quota = st.quota || {}
+      const form = useNumberForm(cfg, ['intervalHours', 'dailyLimit'], 'quota', patch)
+      const limit = Number(quota.limit != null ? quota.limit : cfg.dailyLimit) || 0
+      const used = Number(quota.used) || 0
+      const pending = Number(quota.pending) || 0
+      const remaining = Number.isFinite(Number(quota.remaining)) ? Number(quota.remaining) : Math.max(0, limit - used)
+      return h(Section, { title: '跟楼与额度' },
+        h(Row, {
+          label: '滚动 24 小时额度',
+          desc: '已用 ' + used + ' / ' + limit + ' · 待确认 ' + pending + ' · 剩余 ' + remaining + '（窗口 ' + (quota.windowHours || 24) + ' 小时）',
+        },
+          h(Badge, { text: '剩余 ' + remaining, tone: remaining > 0 ? 'good' : 'warn' })),
+        h(Row, {
+          label: '检查间隔与每轮额度',
+          desc: '到点才检查；额度按成功跟楼计数，待确认的楼暂占一个名额。改完按回车或失焦即保存。',
+        },
+          h('div', { 'data-rp-inline': '' },
+            h(NumberField, { form, fieldKey: 'intervalHours' }),
+            h(NumberField, { form, fieldKey: 'dailyLimit' }),
+            h(Button, { primary: true, onClick: form.saveAll }, '保存'))),
+        form.error ? h('p', { 'data-rp-msg': '', 'data-tone': 'warn' }, form.error) : null,
+        h(Msg, { msg }),
+        h('p', { 'data-rp-note': '' }, '完整判定规则见「检索与判读」页的规则摘要。'))
+    }
+
+    // ===== 账号与诊断页：扫码登录、运行环境与版本诊断 =====
+    function DiagnosticsSection({ st }) {
+      const plugin = st.plugin || {}
+      const errors = Array.isArray(st.errors) ? st.errors : []
+      return h(Section, { title: '诊断' },
+        h(Row, {
+          label: '插件版本',
+          desc: '版本与运行环境来自插件自己上报的 /status；凭据、模型、账号等自检项由后续版本补齐。',
+        },
+          h(Badge, { text: plugin.version || '未知', tone: 'good' })),
+        h(Row, { label: '设置服务', desc: '只读时设置页无法保存，通常是 DSH 设置服务不可用。' },
+          h(Badge, { text: st.settingsWritable ? '可写' : '只读', tone: st.settingsWritable ? 'good' : 'warn' })),
+        errors.length > 0 ? h('div', { 'data-rp-item': '' },
+          h('div', { 'data-rp-label': '' }, '最近诊断信息'),
+          errors.map((line, index) => h('div', { key: index, 'data-rp-desc': '' }, line))) : null)
+    }
+    function AccountTab({ st, setSt, patch, msg, refresh }) {
+      return h(React.Fragment, null,
+        h(AccountSection, { st, setSt, refresh }),
+        h(EnvironmentSection, { st, patch, msg }),
+        h(DiagnosticsSection, { st }))
     }
 
     function AccountSection({ st, setSt, refresh }) {
@@ -273,10 +535,8 @@ window.__ModuleLoader__.load({
         },
           h('div', { 'data-rp-inline': '' },
             h(Badge, { text: badge.text, tone: badge.tone }),
-            h('button', {
-              type: 'button',
-              'data-rp-btn': '',
-              'data-primary': bound ? undefined : '',
+            h(Button, {
+              primary: bound ? false : true,
               disabled: busy,
               onClick: startLogin,
             }, bound ? '重新登录' : '扫码登录'))),
@@ -287,9 +547,7 @@ window.__ModuleLoader__.load({
           }),
           h('div', { 'data-rp-note': '' }, '手机 B 站 → 我的 → 扫一扫。请选择长期有效的登录。')) : null,
         loginMsg ? h('p', { 'data-rp-msg': '', 'data-tone': tone || undefined }, loginMsg) : null,
-        loginMsg && tone === 'warn' ? h('button', {
-          type: 'button', 'data-rp-btn': '', onClick: startLogin, disabled: busy,
-        }, '重新生成') : null)
+        loginMsg && tone === 'warn' ? h(Button, { onClick: startLogin, disabled: busy }, '重新生成') : null)
     }
     function ModelSection({ st }) {
       const model = st.model || {}
@@ -313,7 +571,7 @@ window.__ModuleLoader__.load({
         if (draft === null) return
         const value = draft.trim()
         if (value === saved) return
-        patch({ dshHome: value }, 'DSH 数据目录')
+        patch({ dshHome: value }, 'DSH 数据目录', 'account')
       }
       const needsRestart = Boolean(saved) && saved !== plugin.dshHome
       return h(Section, { title: '运行环境' },
@@ -332,127 +590,11 @@ window.__ModuleLoader__.load({
             onKeyDown: e => { if (e.key === 'Enter') { e.preventDefault(); commit() } },
           })),
         needsRestart ? h('p', { 'data-rp-msg': '' }, '目录已保存，重启 DSH 后按新目录读写状态。') : null,
-        msg ? h('p', { 'data-rp-msg': '', 'data-tone': msg.tone || undefined }, msg.text) : null,
+        h(Msg, { msg }),
         h(Row, { label: 'Node 版本', desc: '本插件直接使用宿主 Node 的 fetch，不需要 Python、不需要额外运行时。' },
           h(Badge, { text: plugin.node || '未知', tone: 'good' })))
     }
-    function RunSection({ st, patch, optim, msg, refresh }) {
-      const cfg = st.config || {}
-      const account = st.account || {}
-      const running = st.running || null
-      const schedule = st.schedule || {}
-      const paused = schedule.paused || null
-      const runningAuto = Boolean(running && running.mode === 'auto')
-      const runningTrial = Boolean(running && running.mode === 'readonly')
-      const enabled = 'autoEnabled' in optim ? optim.autoEnabled : Boolean(cfg.autoEnabled)
-      const [draft, setDraft] = React.useState(null)
-      const [error, setError] = React.useState('')
-      const [runMsg, setRunMsg] = React.useState('')
-      React.useEffect(() => {
-        if (draft === null && cfg.intervalHours) {
-          setDraft({
-            intervalHours: String(cfg.intervalHours),
-            dailyLimit: String(cfg.dailyLimit),
-            lookbackHours: String(cfg.lookbackHours),
-          })
-        }
-      }, [cfg, draft])
-      const parseField = (key) => {
-        const label = NUMBER_FIELDS.find(item => item[0] === key)[1]
-        const value = Number(draft ? draft[key] : '')
-        if (!Number.isSafeInteger(value) || value <= 0) {
-          setError(label + '必须是正整数')
-          return null
-        }
-        return value
-      }
-      const submitOne = (key) => {
-        const value = parseField(key)
-        if (value === null) return
-        setError('')
-        patch({ [key]: value }, NUMBER_FIELDS.find(item => item[0] === key)[1])
-      }
-      const submitAll = () => {
-        const body = {}
-        for (const [key] of NUMBER_FIELDS) {
-          const value = parseField(key)
-          if (value === null) return
-          body[key] = value
-        }
-        setError('')
-        patch(body, '运行参数')
-      }
-      const run = async (mode) => {
-        setRunMsg('')
-        try {
-          const r = await jpost('/run', { mode })
-          if (r && r.ok) setRunMsg('已开始' + (mode === 'auto' ? '自动检查' : '只读试跑') + '，进度会在几秒内刷新')
-          else setRunMsg((r && r.error) || '未能启动本轮')
-        } catch (e) {
-          setRunMsg(String(e && e.message ? e.message : e))
-        }
-      }
-      // 已经在 DSH 设置外处理完暂停原因（重新扫码 / 通过平台验证）后手动恢复。
-      const resume = async () => {
-        setRunMsg('')
-        try {
-          const r = await jpost('/resume', {})
-          if (r && r.ok) {
-            setRunMsg('已恢复：下一次检查按原计划进行')
-            if (refresh) refresh()
-          } else {
-            setRunMsg((r && r.error) || '恢复失败')
-          }
-        } catch (e) {
-          setRunMsg(String(e && e.message ? e.message : e))
-        }
-      }
-      const progress = running && running.progress
-      const hint = '专用账号 ' + (account.bound && account.bound.nickname ? account.bound.nickname : (account.bound ? 'UID ' + account.bound.uid : '未绑定'))
-        + ' · 滚动 24 小时最多成功跟 ' + (cfg.dailyLimit || 0) + ' 栋 · 首次开启会立即检查'
-      return h(Section, { title: '运行控制' },
-        h(Row, { label: '启用自动跟楼', desc: hint },
-          h(Switch, { on: enabled, onChange: value => patch({ autoEnabled: value }, '自动跟楼开关') })),
-        paused ? h('div', { 'data-rp-pause': '' },
-          h('div', { 'data-rp-label': '' }, '自动跟楼已暂停：' + (PAUSE_TEXT[paused.kind] || '需要处理')),
-          h('div', { 'data-rp-desc': '' },
-            (paused.reason || '处理完下面的原因后点「已处理，恢复」。') + (paused.at ? '（' + fmtTime(paused.at) + '）' : '')),
-          h('button', { type: 'button', 'data-rp-btn': '', onClick: resume }, '已处理，恢复')) : null,
-        h('div', { 'data-rp-inline': '' },
-          enabled ? h('button', {
-            type: 'button', 'data-rp-btn': '', 'data-primary': '',
-            disabled: Boolean(running),
-            onClick: () => run('auto'),
-          }, runningAuto ? '自动检查中…' : '立即检查') : null,
-          h('button', {
-            type: 'button', 'data-rp-btn': '',
-            disabled: Boolean(running),
-            onClick: () => run('readonly'),
-          }, runningAuto ? '自动检查中…' : runningTrial ? '试跑进行中…' : '只读试跑')),
-        running ? h('div', { 'data-rp-progress': '' },
-          '运行中：' + (PHASE_TEXT[running.progress && running.progress.phase] || (running.progress && running.progress.message) || '准备中')
-            + (progress ? ' · 视频 ' + (progress.videos || 0) + '/' + (progress.videosTotal || 0)
-              + ' · 主楼 ' + (progress.roots || 0) + ' · 楼尾 ' + (progress.threads || 0) : ''),
-          running.maySend ? ' · 本轮可能发送，公开回复最多 1 栋' : ' · 只读试跑，不会发送') : null,
-        h('div', { 'data-rp-inline': '' },
-          NUMBER_FIELDS.map(([key, label, unit]) => h('label', { key, 'data-rp-inline': '' },
-            h('span', { 'data-rp-label': '' }, label),
-            h('input', {
-              'data-rp-input': '',
-              type: 'number',
-              min: 1,
-              step: 1,
-              value: draft ? draft[key] : '',
-              onChange: e => setDraft(old => ({ ...(old || {}), [key]: e.target.value })),
-              onBlur: () => submitOne(key),
-              onKeyDown: e => { if (e.key === 'Enter') { e.preventDefault(); submitOne(key) } },
-            }),
-            h('span', { 'data-rp-label': '' }, unit))),
-          h('button', { type: 'button', 'data-rp-btn': '', 'data-primary': '', onClick: submitAll }, '保存')),
-        error ? h('p', { 'data-rp-msg': '', 'data-tone': 'warn' }, error) : null,
-        msg ? h('p', { 'data-rp-msg': '', 'data-tone': msg.tone || undefined }, msg.text) : null,
-        runMsg ? h('p', { 'data-rp-msg': '' }, runMsg) : null)
-    }
+
     /** 实查数量一行：自动检查与只读试跑共用同一口径。 */
     const examinedText = (e) => '实查：视频 ' + (e.videos || 0) + ' · 主楼 ' + (e.roots || 0) + ' · 楼尾 ' + (e.threads || 0) + ' · 候选 ' + (e.candidates || 0)
     /** 每视频覆盖（ADR 0001）：最多展示前 5 个，其余给总数，避免长列表撑爆设置页。 */
@@ -531,45 +673,50 @@ window.__ModuleLoader__.load({
       ]
       return h(Section, { title: '规则摘要' }, h('ul', { 'data-rp-rules': '' }, lines.map((line, index) => h('li', { key: index }, line))))
     }
+
+    /** 页签 id → 页组件；新增页签时只改这一处和渲染函数。 */
+    const TAB_PANELS = { run: RunTab, search: SearchTab, quota: QuotaTab, account: AccountTab }
+
     function RepeatSection() {
       const [st, setSt, fails, refresh] = useStatus()
+      const [tab, setTab] = React.useState('run')
       const [optim, setOptim] = React.useState({})
       const [msg, setMsg] = React.useState(null)
 
-      const patch = async (body, what) => {
+      const patch = async (body, what, tabId) => {
         setOptim(old => ({ ...old, ...body }))
-        setMsg({ tone: '', text: (what || '设置') + '：保存中…' })
+        setMsg({ tone: '', text: (what || '设置') + '：保存中…', tab: tabId })
         try {
           const r = await jpost('/config', body)
           if (r && r.ok) {
             setSt(old => old ? { ...old, config: r.config } : old)
-            setMsg({ tone: 'good', text: (what || '设置') + '：已保存' })
+            setMsg({ tone: 'good', text: (what || '设置') + '：已保存', tab: tabId })
           } else {
-            setMsg({ tone: 'warn', text: (what || '设置') + '：' + ((r && r.error) || '保存失败') })
+            setMsg({ tone: 'warn', text: (what || '设置') + '：' + ((r && r.error) || '保存失败'), tab: tabId })
           }
         } catch (e) {
-          setMsg({ tone: 'warn', text: (what || '设置') + '：' + String(e && e.message ? e.message : e) })
+          setMsg({ tone: 'warn', text: (what || '设置') + '：' + String(e && e.message ? e.message : e), tab: tabId })
         } finally {
           setOptim({})
         }
       }
 
       const ready = st && st.ok === true
-      return h('div', { 'data-rp-page': '' },
-        h('h2', { 'data-rp-title': '' }, '自动跟楼'),
-        h('p', { 'data-rp-intro': '' }, '先用只读试跑确认选楼理由，再决定是否启用无人值守检查。判读复用 DSH 已登录的 DeepSeek，不额外配置模型凭证。'),
-        fails > 0 ? h('p', { 'data-rp-note': '' }, '读取状态失败 ' + fails + ' 次，正在自动重试…') : null,
-        st === null
-          ? h('p', { 'data-rp-note': '' }, '正在读取插件状态…')
-          : ready
-            ? h(React.Fragment, null,
-                h(AccountSection, { st, setSt, refresh }),
-                h(ModelSection, { st }),
-                h(EnvironmentSection, { st, patch, msg }),
-                h(RunSection, { st, patch, optim, msg, refresh }),
-                h(ResultsSection, { st }),
-                h(RulesSection, { st }))
-            : h('p', { 'data-rp-msg': '', 'data-tone': 'warn' }, '插件状态读取失败；请确认插件已加载并重启 DSH。'))
+      let body = null
+      if (st === null) {
+        body = h('p', { 'data-rp-note': '' }, '正在读取插件状态…')
+      } else if (!ready) {
+        body = h('p', { 'data-rp-msg': '', 'data-tone': 'warn' }, '插件状态读取失败；请确认插件已加载并重启 DSH。')
+      } else {
+        const Panel = TAB_PANELS[tab] || RunTab
+        body = h(Panel, { st, setSt, patch, optim, refresh, msg: msg && msg.tab === tab ? msg : null })
+      }
+      return h(SettingsShell, {
+        tab,
+        onTab: setTab,
+        note: fails > 0 ? '读取状态失败 ' + fails + ' 次，正在自动重试…' : '',
+        children: body,
+      })
     }
 
     const apply = (ctx) => {
@@ -593,7 +740,8 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots'],
       apply,
-      __test: { fmtTime, nextCheckText, ResultsSection, RulesSection }, // 离线渲染测试入口
+      // 离线渲染测试入口：纯展示组件与纯函数，不含业务状态。
+      __test: { fmtTime, nextCheckText, ResultsSection, RulesSection, SettingsShell, RunTab, SearchTab, QuotaTab, AccountTab, TAB_ITEMS },
     }
   },
 })

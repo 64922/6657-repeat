@@ -144,9 +144,9 @@ test('样式只用 --dsw-alias-* token 且每个 var() 都有 fallback，不引�
   assert.equal(/@import|url\(|https?:\/\//i.test(text), false, '样式不得引入外部 CSS/字体/图片')
 })
 
-test('client.js 控制在 600 行内（目标 500 行；#8 的暂停横幅与运行中文案放宽上限）', () => {
+test('client.js 控制在 1600 行内（ADR 0004 放宽单文件上限，配合每页一个渲染函数）', () => {
   const lines = readFileSync(new URL('../client.js', import.meta.url), 'utf8').split('\n').length
-  assert.ok(lines <= 600, `client.js 有 ${lines} 行，超过 600 行上限`)
+  assert.ok(lines <= 1600, `client.js 有 ${lines} 行，超过 1600 行上限`)
 })
 
 test('package.json 元数据：client 导出、dsh.client、qrcode 依赖与版本', () => {
