@@ -192,7 +192,7 @@ test('每视频覆盖按状态区分实读不足、读取失败、楼尾不完�
   assert.match(out, /BVempty 0\/10 没有可见热评/)
 })
 
-test('选中与被跳过项展示模型证据，最多两条', async () => {
+test('选中项展示模型证据，最多两条；旧结果的 modelSkipped 不再由客户端兼容渲染', async () => {
   const { __test } = await loadClient()
   const st = resultsSt()
   st.results.lastAuto = {
@@ -201,6 +201,8 @@ test('选中与被跳过项展示模型证据，最多两条', async () => {
     chosen: { link: 'https://example.invalid/auto', text: '自动句', evidence: ['自动证据甲', '自动证据乙'] },
     reason: '已跟楼', modelSkipped: [], error: null, send: { status: 'sent', rpid: '1', at: NOW },
   }
+  // 旧版本结果：没有 evaluated、只有 modelSkipped。字段补全属于 lib/state.mjs 的迁移职责，
+  // 客户端不再为旧结果回退渲染（ADR 0004：只渲染宿主算好的当前形状）。
   st.results.lastTrial = {
     mode: 'readonly', outcome: 'would', finishedAt: NOW,
     examined: { videos: 1, roots: 1, threads: 1, candidates: 1, perVideo: [] },
@@ -214,7 +216,8 @@ test('选中与被跳过项展示模型证据，最多两条', async () => {
   assert.match(out, /证据：证据甲；证据乙/)
   assert.equal(out.includes('证据丙'), false)
   assert.match(out, /证据：自动证据甲；自动证据乙/)
-  assert.match(out, /证据：跳过证据甲/)
+  assert.equal(out.includes('跳过证据甲'), false, '旧结果兼容展示已删除')
+  assert.equal(out.includes('被模型跳过'), false)
 })
 
 test('规则摘要优先渲染 status.rules；缺失时回退本地兜底文案', async () => {

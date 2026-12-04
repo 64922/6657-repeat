@@ -974,16 +974,9 @@ window.__ModuleLoader__.load({
         if (evidenceText(trial.chosen.evidence)) trialBody.push(h('div', { key: 'proof', 'data-rp-desc': '' }, evidenceText(trial.chosen.evidence)))
       }
       if (trial) {
+        // 只渲染宿主当前形状（toResultView 保证 evaluated/notSelected 等字段存在）；
+        // 旧结果的字段补全属于 lib/state.mjs 的迁移职责，客户端不做兼容回退。
         trialBody.push(...picksRows(trial, 'trial'), ...notSelectedRows(trial, 'trial'))
-        // 旧版本存下的结果没有 evaluated；那时才回退到 modelSkipped 兼容展示，避免与新结果重复。
-        const legacySkipped = Array.isArray(trial.evaluated) ? [] : trial.modelSkipped
-        for (const item of (Array.isArray(legacySkipped) ? legacySkipped.slice(0, 3) : [])) {
-          trialBody.push(h('div', { key: 'skip-' + item.rootId, 'data-rp-item': '' },
-            h('div', { 'data-rp-text': '' }, '被模型跳过：' + (item.text || '')),
-            h('div', { 'data-rp-desc': '' }, '原楼：', h(ExtLink, { href: item.link }, item.link)),
-            h('div', { 'data-rp-desc': '' }, '理由：' + (item.reason || '')),
-            evidenceText(item.evidence) ? h('div', { 'data-rp-desc': '' }, evidenceText(item.evidence)) : null))
-        }
       }
       return h(Section, { title: '最近结果' },
         h('div', { 'data-rp-item': '' }, h('div', { 'data-rp-label': '' }, '最近自动检查'), autoBody),
