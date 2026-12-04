@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createEngine } from '../lib/engine.mjs'
+import { writeJsonAtomic } from '../lib/home.mjs'
 import { isDue, nextDueAt, nextWakeAt, pauseFromResult } from '../lib/scheduler.mjs'
 import { emptyState, normalizeState } from '../lib/state.mjs'
 import { apply, Config } from '../index.js'
@@ -64,18 +65,24 @@ async function until(predicate, label = '条件', timeoutMs = 1000) {
   }
 }
 
-test('nextDueAt：从未检查返回 null；有开始时间则按「开始时间 + 间隔」而不是结束时间', () => {
+test('nextDueAt：基准是「上次检查开始时间 ?? 开启时间」+ 间隔；都没有时返回 null', () => {
   assert.equal(nextDueAt({ lastCheckStartedAt: null, intervalHours: 6 }), null)
   assert.equal(nextDueAt({ lastCheckStartedAt: undefined, intervalHours: 6 }), null)
   assert.equal(nextDueAt({ lastCheckStartedAt: NOW, intervalHours: 6 }), NOW + 6 * HOUR)
   // 修改间隔后由派生计算自动生效，不需要写回 state。
   assert.equal(nextDueAt({ lastCheckStartedAt: NOW, intervalHours: 2 }), NOW + 2 * HOUR)
+  // 首次开启还没有上次检查：基准是开启时间，不是「立即」。
+  assert.equal(nextDueAt({ enabledAt: NOW, intervalHours: 6 }), NOW + 6 * HOUR)
+  assert.equal(nextDueAt({ lastCheckStartedAt: null, enabledAt: NOW, intervalHours: 2 }), NOW + 2 * HOUR)
+  // 有上次检查时开启时间只作历史记录，不再参与到期计算。
+  assert.equal(nextDueAt({ lastCheckStartedAt: NOW, enabledAt: NOW - 10 * HOUR, intervalHours: 6 }), NOW + 6 * HOUR)
   // 非法间隔没有到期时间；配置层会保证正整数，这里只防御坏值。
   assert.equal(nextDueAt({ lastCheckStartedAt: NOW, intervalHours: 0 }), null)
   assert.equal(nextDueAt({ lastCheckStartedAt: NOW, intervalHours: 'x' }), null)
 })
 
-test('isDue：从未运行立即到期；未到点/恰好到点/过期；改小间隔立即到期', () => {
+test('isDue：未到点/恰好到点/过期；改小间隔立即到期', () => {
+  // 没有开启时间也没有检查时间的历史状态（v1 之前）才退回「立即到期」。
   assert.equal(isDue({ state: autoState(), config: CONFIG, now: NOW }), true)
 
   // 上次开始于 1 小时前、间隔 6 小时：还差 5 小时。
@@ -90,6 +97,48 @@ test('isDue：从未运行立即到期；未到点/恰好到点/过期；改小�
     config: { ...CONFIG, intervalHours: 1 },
     now: NOW,
   }), true)
+})
+
+test('首次开启：按开启时间 + 间隔到期，不在开启瞬间到期；重启后仍按原计划', () => {
+  const firstEnabled = autoState({ enabledAt: NOW })
+  assert.equal(isDue({ state: firstEnabled, config: CONFIG, now: NOW }), false)
+  assert.equal(isDue({ state: firstEnabled, config: CONFIG, now: NOW + 6 * HOUR - 1 }), false)
+  assert.equal(isDue({ state: firstEnabled, config: CONFIG, now: NOW + 6 * HOUR }), true)
+  assert.equal(nextWakeAt({ state: firstEnabled, config: CONFIG }), NOW + 6 * HOUR)
+
+  // 重启后只剩已落盘的 enabledAt：计划时间不变，不会因为重启提前跑。
+  const restarted = autoState({ enabledAt: NOW - 5 * HOUR, nextDueAt: null })
+  assert.equal(isDue({ state: restarted, config: CONFIG, now: NOW }), false)
+  assert.equal(nextWakeAt({ state: restarted, config: CONFIG }), NOW + HOUR)
+  assert.equal(isDue({ state: restarted, config: CONFIG, now: NOW + HOUR }), true)
+
+  // 上次检查开始时间优先于开启时间。
+  assert.equal(isDue({
+    state: autoState({ enabledAt: NOW - 10 * HOUR, lastCheckStartedAt: NOW - HOUR }),
+    config: CONFIG,
+    now: NOW,
+  }), false)
+})
+
+test('首次开启的计划时刻到达后，checkDue 才启动第一轮', async () => {
+  const clock = { current: NOW }
+  const h = harness({ state: autoState(), now: () => clock.current })
+  await h.engine.syncConfig({
+    before: { ...CONFIG, autoEnabled: false },
+    after: CONFIG,
+  })
+  assert.equal(h.state.auto.enabledAt, NOW)
+  assert.equal(h.state.auto.nextDueAt, NOW + 6 * HOUR)
+
+  assert.equal(h.engine.checkDue(NOW + HOUR).started, false)
+  assert.equal(h.calls.runs, 0)
+
+  clock.current = NOW + 6 * HOUR
+  assert.equal(h.engine.checkDue(clock.current).started, true)
+  await until(() => h.state.running === null, '计划时刻的第一轮')
+  assert.equal(h.calls.runs, 1)
+  assert.equal(h.state.auto.lastCheckStartedAt, NOW + 6 * HOUR)
+  assert.equal(h.state.auto.nextDueAt, NOW + 12 * HOUR)
 })
 
 test('isDue：暂停或平台等待未到时都不到期（哪怕已经错过多个周期）', () => {
@@ -168,6 +217,13 @@ test('engine.checkDue：未启用 / 未到期 / 暂停 / 到期启动，运行�
   const off = harness({ config: { ...CONFIG, autoEnabled: false } })
   assert.deepEqual(off.engine.checkDue(NOW), { started: false, reason: '未启用' })
   assert.equal(off.calls.runs, 0)
+
+  // 首次开启：只给出计划时间，不在开启瞬间跑第一轮。
+  const firstEnabled = harness({ state: autoState({ enabledAt: NOW }) })
+  const planned = firstEnabled.engine.checkDue(NOW)
+  assert.equal(planned.started, false)
+  assert.equal(planned.nextDueAt, NOW + 6 * HOUR)
+  assert.equal(firstEnabled.calls.runs, 0)
 
   const notYet = harness({ state: autoState({ lastCheckStartedAt: NOW - HOUR }) })
   const waiting = notYet.engine.checkDue(NOW)
@@ -329,7 +385,7 @@ test('state.normalizeState 容错读取 auto.notBefore：缺字段/坏值回 nul
   assert.equal(normalizeState({ auto: { lastCheckStartedAt: NOW, paused: { kind: 'login-expired', reason: 'x', at: 1 } } }).auto.paused.kind, 'login-expired')
 })
 
-test('/config 首次开启：保存后立即触发 checkDue，不必等 60 秒 tick', async (t) => {
+test('/config 首次开启：只写计划时间，不立即检查；改间隔重算、关闭清计划保留开启时间', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'repeat-first-enable-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const timers = []
@@ -391,30 +447,55 @@ test('/config 首次开启：保存后立即触发 checkDue，不必等 60 秒 t
       return null
     }
   }
+  const post = async (body) => {
+    const route = registered.find((item) => item.path === '/api/6657-repeat/config')
+    assert.ok(route, '缺少 /config 路由')
+    const response = await route.fetch(new Request('http://127.0.0.1/api/6657-repeat/config', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    }))
+    return response.json()
+  }
 
-  const configRoute = registered.find((route) => route.path === '/api/6657-repeat/config')
-  assert.ok(configRoute, '缺少 /config 路由')
-  // 首次开启由保存路径立即 checkDue：没有凭证时 verifyAccount 直接报 auth，不联网。
-  const response = await configRoute.fetch(new Request('http://127.0.0.1/api/6657-repeat/config', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ autoEnabled: true }),
-  }))
-  const saved = await response.json()
+  // 首次开启：写 enabledAt = now 与 enabledAt + 6 小时的计划；不启动任何一轮。
+  const saved = await post({ autoEnabled: true })
   assert.equal(saved.ok, true)
   assert.equal(saved.config.autoEnabled, true)
+  let state = readState()
+  const enabledAt = state.auto.enabledAt
+  assert.ok(Math.abs(Date.now() - enabledAt) < 10_000, '开启时间应写进状态')
+  assert.equal(state.auto.nextDueAt, enabledAt + 6 * HOUR)
+  assert.equal(state.auto.lastCheckStartedAt, null)
+  assert.equal(state.auto.lastOutcome, null)
+  assert.equal(state.results.lastAuto, null, '首次开启不能立即跑一轮')
 
-  await until(() => readState()?.auto?.lastOutcome != null, '保存配置后的自动检查')
-  const state = readState()
-  assert.equal(state.auto.lastOutcome, 'error')
-  assert.equal(state.auto.paused.kind, 'login-expired')
-  assert.equal(state.results.lastAuto.mode, 'auto')
-  assert.equal(state.results.lastAuto.send, null)
-  // 全程没有依赖 60 秒定时器。
+  // 定时 tick 到点前不启动；保存配置本身也不启动。
+  timers[0].callback()
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  state = readState()
+  assert.equal(state.auto.lastCheckStartedAt, null)
+  assert.equal(state.results.lastAuto, null)
+  // 全程没有依赖 60 秒定时器起跑，也没有额外注册别的定时器。
   assert.equal(timers.length, 1)
+
+  // 改间隔：计划按新间隔从「上次检查 ?? 开启时间」重算。
+  const shorter = await post({ intervalHours: 2 })
+  assert.equal(shorter.ok, true)
+  state = readState()
+  assert.equal(state.auto.nextDueAt, enabledAt + 2 * HOUR)
+  assert.equal(state.auto.enabledAt, enabledAt)
+
+  // 关闭：清空计划时间，保留开启时间，之后可再次开启。
+  const closed = await post({ autoEnabled: false })
+  assert.equal(closed.ok, true)
+  state = readState()
+  assert.equal(state.auto.nextDueAt, null)
+  assert.equal(state.auto.enabledAt, enabledAt)
+  assert.equal(state.results.lastAuto, null)
 })
 
-test('index 装配：启动 tick 到期即跑一轮；无凭证时暂停登录过期，之后 tick 不再起新轮', async (t) => {
+test('index 装配：没有开启时间的历史状态在启动 tick 立即补跑；无凭证时暂停登录过期', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'repeat-tick-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const timers = []
@@ -431,7 +512,8 @@ test('index 装配：启动 tick 到期即跑一轮；无凭证时暂停登录�
     fiber: {},
   }
 
-  // 启用 + 从未检查 ⇒ 启动那次 tick 就到期；没有凭证时 verifyAccount 直接失败，不联网。
+  // 历史状态没有 enabledAt（v1 之前）⇒ 启动那次 tick 立即到期；这是唯一保留
+  // 「立即检查」的退路，新建/首次开启的状态走 enabledAt + 间隔。
   apply(ctx, Config({ autoEnabled: true, dshHome: root }))
   assert.deepEqual(timers.map((timer) => timer.ms), [60_000])
 
@@ -454,4 +536,44 @@ test('index 装配：启动 tick 到期即跑一轮；无凭证时暂停登录�
   timers[0].callback()
   await new Promise((resolve) => setTimeout(resolve, 30))
   assert.equal(readState().auto.lastCheckStartedAt, saved.auto.lastCheckStartedAt)
+})
+
+test('重启后按已落盘的计划运行：v1 状态迁移出 enabledAt，计划未到不补跑', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'repeat-restart-plan-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const timers = []
+  const ctx = {
+    get: (key) => (key === 'dshHomePath' ? () => root : undefined),
+    inject: () => {},
+    effect: (fn) => { fn() },
+    interval: (callback, ms) => {
+      timers.push({ callback, ms })
+      return () => {}
+    },
+    tools: { register: () => {} },
+    logger: { info() {}, warn() {} },
+    fiber: {},
+  }
+
+  // 上次自动检查在 1 小时前、间隔 6 小时：重启时计划还在 5 小时后。
+  const lastCheckStartedAt = Date.now() - HOUR
+  const seeded = emptyState()
+  seeded.version = 1
+  seeded.auto = { lastCheckStartedAt, nextDueAt: null, paused: null, notBefore: null, lastOutcome: 'chosen' }
+  writeJsonAtomic(join(root, '6657-repeat', 'state.json'), seeded)
+
+  apply(ctx, Config({ autoEnabled: true, dshHome: root }))
+  assert.deepEqual(timers.map((timer) => timer.ms), [60_000])
+  // 启动那次 tick 只核实待确认（无绑定账号时跳过），不会补跑自动检查。
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  const saved = JSON.parse(readFileSync(join(root, '6657-repeat', 'state.json'), 'utf8'))
+  assert.equal(saved.version, 2)
+  assert.equal(saved.auto.enabledAt, lastCheckStartedAt, 'v1 状态应用上次检查时间迁移出开启时间')
+  assert.equal(saved.auto.lastCheckStartedAt, lastCheckStartedAt)
+  assert.equal(saved.results.lastAuto, null)
+
+  // 下一次 tick 仍未到点：不启动第一轮。
+  timers[0].callback()
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.equal(JSON.parse(readFileSync(join(root, '6657-repeat', 'state.json'), 'utf8')).results.lastAuto, null)
 })

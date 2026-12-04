@@ -51,10 +51,10 @@ function textOf(node, out = []) {
 
 const text = (node) => textOf(node).join('\n')
 
-function resultsSt({ nextDueAt = NOW + 6 * HOUR, waitUntil = NOW + 2 * HOUR, enabled = true, paused = null } = {}) {
+function resultsSt({ nextDueAt = NOW + 6 * HOUR, waitUntil = NOW + 2 * HOUR, enabled = true, paused = null, firstRun = false } = {}) {
   return {
     now: NOW,
-    schedule: { enabled, nextDueAt, waitUntil, paused },
+    schedule: { enabled, nextDueAt, waitUntil, paused, firstRun },
     results: {},
   }
 }
@@ -88,8 +88,28 @@ test('平台等待不早于下次检查：只显示「平台要求等待至」',
   assert.equal(noDue.includes('下次检查：'), false)
 })
 
-test('等待已过去或关闭自动检查：回到真实下次检查/关闭文案', async () => {
+test('首次开启显示「首次检查」，跑过之后显示「下次检查」；暂停原因优先', async () => {
   const { __test } = await loadClient()
+
+  // 从未跑过：计划时间用「首次检查」，让用户知道开启后不会马上发。
+  const first = text(__test.ResultsSection({ st: resultsSt({ firstRun: true }) }))
+  assert.match(first, /首次检查：/)
+  assert.equal(first.includes('下次检查：'), false)
+
+  // 已经跑过：回到常规「下次检查」。
+  const later = text(__test.ResultsSection({ st: resultsSt({ firstRun: false }) }))
+  assert.match(later, /下次检查：/)
+  assert.equal(later.includes('首次检查：'), false)
+
+  // 暂停仍压过计划时间，不能因为首次开启就隐藏暂停原因。
+  const paused = text(__test.ResultsSection({
+    st: resultsSt({ firstRun: true, paused: { kind: 'verification', reason: '需要人工验证', at: NOW } }),
+  }))
+  assert.match(paused, /下次检查：已暂停/)
+  assert.equal(paused.includes('首次检查：'), false)
+})
+
+test('等待已过去或关闭自动检查：回到真实下次检查/关闭文案', async () => {  const { __test } = await loadClient()
   const past = text(__test.ResultsSection({
     st: resultsSt({ nextDueAt: NOW + 6 * HOUR, waitUntil: NOW - HOUR }),
   }))
@@ -181,9 +201,14 @@ test('规则摘要优先渲染 status.rules；缺失时回退本地兜底文案'
   assert.equal(preferred.includes('每 3 小时'), false)
 
   const fallback = text(__test.RulesSection({
-    st: { config: { intervalHours: 3, dailyLimit: 2, lookbackHours: 48 } },
+    st: { config: { intervalHours: 3, dailyLimit: 2, lookbackHours: 48, roundLimit: 2 } },
   }))
   assert.match(fallback, /每 3 小时/)
   assert.match(fallback, /最多成功跟 2 栋/)
+  assert.match(fallback, /每轮最多 2 栋/)
   assert.match(fallback, /48 小时/)
+  // v1 的「首次开启会立即检查」「每轮最多 1 栋」兜底必须同步掉。
+  assert.match(fallback, /开启后按间隔检查/)
+  assert.equal(fallback.includes('首次开启会立即检查'), false)
+  assert.equal(fallback.includes('每轮最多 1 栋'), false)
 })

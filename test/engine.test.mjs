@@ -128,6 +128,81 @@ test('人工触发 auto 也遵守平台等待：未到 notBefore 拒绝，只读
   assert.equal(runRound.calls.length, 2)
 })
 
+test('syncConfig：关闭→开启只写 enabledAt 与计划时间，不启动一轮；手动 auto 仍可立即运行', async () => {
+  const config = { ...CONFIG, autoEnabled: false }
+  const { engine, state, persisted, runRound } = harness({ config })
+
+  const synced = await engine.syncConfig({
+    before: { ...CONFIG, autoEnabled: false },
+    after: CONFIG,
+  })
+  assert.equal(synced.ok, true)
+  // 保存成功后 DSH 的配置引用已经生效；同步入口本身不改配置，只改调度状态。
+  Object.assign(config, CONFIG)
+  assert.equal(state.auto.enabledAt, NOW)
+  assert.equal(state.auto.nextDueAt, NOW + 6 * HOUR)
+  assert.equal(state.auto.lastCheckStartedAt, null)
+  assert.equal(state.results.lastAuto, null)
+  assert.equal(runRound.calls.length, 0, '保存配置不能启动任何一轮')
+  assert.ok(persisted.length >= 1, '计划时间要立即落盘，重启后才能按原计划运行')
+
+  // 手动入口仍是「立即运行并跟楼」的唯一实现：开启后不受计划时间限制。
+  const started = engine.start('auto')
+  assert.equal(started.started, true)
+  await until(() => state.running === null, '手动 auto 结束')
+  assert.equal(runRound.calls.length, 1)
+  assert.equal(state.auto.lastCheckStartedAt, NOW)
+})
+
+test('syncConfig：改间隔按新间隔重算；关闭清 nextDueAt 但保留 enabledAt；无关字段不动计划', async () => {
+  const state = emptyState()
+  state.auto.enabledAt = NOW - 3 * HOUR
+  state.auto.lastCheckStartedAt = NOW - HOUR
+  state.auto.nextDueAt = NOW + 5 * HOUR
+  const { engine, persisted } = harness({ state })
+
+  // 只改每轮上限：不动自动计划，也不产生多余的落盘。
+  const untouched = await engine.syncConfig({
+    before: CONFIG,
+    after: { ...CONFIG, roundLimit: 3 },
+  })
+  assert.equal(untouched.changed, false)
+  assert.equal(state.auto.nextDueAt, NOW + 5 * HOUR)
+  assert.equal(persisted.length, 0)
+
+  // 改间隔：从「上次检查开始时间」按新间隔重算。
+  await engine.syncConfig({ before: CONFIG, after: { ...CONFIG, intervalHours: 2 } })
+  assert.equal(state.auto.nextDueAt, NOW + HOUR)
+  assert.equal(persisted.length, 1)
+
+  // 关闭：计划时间清空，开启时间保留，供下次开启与展示使用。
+  await engine.syncConfig({ before: { ...CONFIG, intervalHours: 2 }, after: { ...CONFIG, intervalHours: 2, autoEnabled: false } })
+  assert.equal(state.auto.nextDueAt, null)
+  assert.equal(state.auto.enabledAt, NOW - 3 * HOUR)
+  assert.equal(persisted.length, 2)
+})
+
+test('只读试跑：runRound 收到 readonly，发送依赖零调用，只写 lastTrial', async () => {
+  let sends = 0
+  const runRound = fakeRunRound((args) => {
+    assert.equal(args.mode, 'readonly')
+    return resultOf({ mode: 'readonly', outcome: 'would', send: null })
+  })
+  const { engine, state } = harness({
+    runRound,
+    deps: { send: async () => { sends += 1; return { status: 'sent', rpid: '1', at: NOW } } },
+  })
+
+  const result = await engine.start('readonly', { wait: true })
+  assert.equal(result.mode, 'readonly')
+  assert.equal(result.send, null)
+  assert.equal(sends, 0, '只读试跑绝不能发送公开评论')
+  assert.equal(state.results.lastTrial.outcome, 'would')
+  assert.equal(state.results.lastAuto, null)
+  assert.equal(state.auto.lastCheckStartedAt, null)
+})
+
+
 test('自动轮：按开始时间写入 lastCheckStartedAt/nextDueAt/lastOutcome，结果视图带 send', async () => {
   const runRound = fakeRunRound(() => resultOf({
     mode: 'auto',

@@ -224,6 +224,9 @@ export function apply(ctx, config = Config({})) {
     const modelError = modelSelectionError({ ...getConfig(), ...patch })
     if (modelError) return { ok: false, error: modelError }
 
+    // 保存前的完整配置：engine 用它识别「关闭 → 开启」与间隔变化，重算开启时间与计划。
+    const before = getConfig()
+
     let revision = null
     try {
       const descriptor = settings.describe?.().find((row) => row?.ns === entryId)
@@ -251,10 +254,13 @@ export function apply(ctx, config = Config({})) {
 
     const after = getConfig()
     if (Object.keys(patch).length > 0) {
-      // 保存后立即按新配置判定一次：首次开启马上检查，改小间隔立刻到期；
-      // 重复切换或正在运行时由 engine 的单飞与暂停判断挡掉，不会并发。
-      const check = engine.checkDue(Date.now())
-      if (check.started !== true && check.error) log('warn', `保存配置后自动检查未启动：${check.error}`)
+      // 保存只同步计划（首次开启写开启时间、改间隔重算），绝不在这里启动一轮：
+      // 首次开启应显示计划时间，到点由 60 秒定时器开始第一轮（契约 §3）。
+      try {
+        await engine.syncConfig({ before, after })
+      } catch (error) {
+        log('warn', `保存配置后的计划同步失败：${error?.message ?? error}`)
+      }
     }
     return { ok: true, config: { ...after, revision: nextRevision }, revision: nextRevision }
   }

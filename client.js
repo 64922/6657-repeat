@@ -138,9 +138,11 @@ window.__ModuleLoader__.load({
       const waitUntil = Number(schedule.waitUntil)
       const hasDue = Number.isFinite(dueAt) && dueAt > 0
       const hasWait = Number.isFinite(waitUntil) && waitUntil > 0 && waitUntil > Number(nowValue)
+      // 从未跑过时用「首次检查」：让用户知道开启后不会马上发送，第一轮在计划时刻。
+      const label = schedule.firstRun ? '首次检查：' : '下次检查：'
       if (hasWait && (!hasDue || waitUntil >= dueAt)) return '平台要求等待至 ' + fmtTime(waitUntil)
-      if (hasWait) return '平台要求等待至 ' + fmtTime(waitUntil) + '；下次检查：' + fmtTime(dueAt)
-      return hasDue ? '下次检查：' + fmtTime(dueAt) : '下次检查：启用后立即检查'
+      if (hasWait) return '平台要求等待至 ' + fmtTime(waitUntil) + '；' + label + fmtTime(dueAt)
+      return hasDue ? label + fmtTime(dueAt) : label + '启用后立即检查'
     }
     function sendText(result) {
       if (!result) return '暂无记录'
@@ -328,7 +330,7 @@ window.__ModuleLoader__.load({
         setRunMsg('')
         try {
           const r = await jpost('/run', { mode })
-          if (r && r.ok) setRunMsg('已开始' + (mode === 'auto' ? '自动检查' : '只读试跑') + '，进度会在几秒内刷新')
+          if (r && r.ok) setRunMsg('已开始' + (mode === 'auto' ? '自动跟楼' : '只读试跑') + '，进度会在几秒内刷新')
           else setRunMsg((r && r.error) || '未能启动本轮')
         } catch (e) {
           setRunMsg(String(e && e.message ? e.message : e))
@@ -350,8 +352,13 @@ window.__ModuleLoader__.load({
         }
       }
       const progress = running && running.progress
+      // 本轮上限 = 每轮上限与剩余滚动额度的较小者；运行中也按同一口径提示。
+      const quota = st.quota || {}
+      const roundLimit = Number(cfg.roundLimit) > 0 ? Number(cfg.roundLimit) : 1
+      const remaining = Number.isFinite(Number(quota.remaining)) ? Number(quota.remaining) : roundLimit
+      const roundCap = Math.max(0, Math.min(roundLimit, remaining))
       const hint = '专用账号 ' + (account.bound && account.bound.nickname ? account.bound.nickname : (account.bound ? 'UID ' + account.bound.uid : '未绑定'))
-        + ' · 滚动 24 小时最多成功跟 ' + (cfg.dailyLimit || 0) + ' 栋 · 首次开启会立即检查'
+        + ' · 滚动 24 小时最多成功跟 ' + (cfg.dailyLimit || 0) + ' 栋 · 开启后按间隔检查'
       return h(React.Fragment, null,
         h(Section, { title: '运行控制' },
           h(Row, { label: '启用自动跟楼', desc: hint },
@@ -366,16 +373,17 @@ window.__ModuleLoader__.load({
               primary: true,
               disabled: Boolean(running),
               onClick: () => run('auto'),
-            }, runningAuto ? '自动检查中…' : '立即检查') : null,
+            }, runningAuto ? '自动跟楼中…' : '立即运行并跟楼') : null,
+            enabled ? h('span', { 'data-rp-desc': '' }, '本轮最多跟 ' + roundCap + ' 栋') : null,
             h(Button, {
               disabled: Boolean(running),
               onClick: () => run('readonly'),
-            }, runningAuto ? '自动检查中…' : runningTrial ? '试跑进行中…' : '只读试跑')),
+            }, runningTrial ? '试跑进行中…' : '只读试跑')),
           running ? h('div', { 'data-rp-progress': '' },
             '运行中：' + (PHASE_TEXT[running.progress && running.progress.phase] || (running.progress && running.progress.message) || '准备中')
               + (progress ? ' · 视频 ' + (progress.videos || 0) + '/' + (progress.videosTotal || 0)
                 + ' · 主楼 ' + (progress.roots || 0) + ' · 楼尾 ' + (progress.threads || 0) : ''),
-            running.maySend ? ' · 本轮可能发送，公开回复最多 1 栋' : ' · 只读试跑，不会发送') : null,
+            running.maySend ? ' · 本轮可能发送，公开回复最多 ' + roundCap + ' 栋' : ' · 只读试跑，不会发送') : null,
           h(Msg, { msg }),
           runMsg ? h('p', { 'data-rp-msg': '' }, runMsg) : null),
         h(ResultsSection, { st }))
@@ -417,7 +425,7 @@ window.__ModuleLoader__.load({
           h(Badge, { text: '剩余 ' + remaining, tone: remaining > 0 ? 'good' : 'warn' })),
         h(Row, {
           label: '检查间隔与每轮额度',
-          desc: '到点才检查；额度按成功跟楼计数，待确认的楼暂占一个名额。改完按回车或失焦即保存。',
+          desc: '到点才检查；每轮最多跟 ' + (Number(cfg.roundLimit) > 0 ? Number(cfg.roundLimit) : 1) + ' 栋；额度按成功跟楼计数，待确认的楼暂占一个名额。改完按回车或失焦即保存。',
         },
           h('div', { 'data-rp-inline': '' },
             h(NumberField, { form, fieldKey: 'intervalHours' }),
@@ -663,8 +671,8 @@ window.__ModuleLoader__.load({
       const cfg = (st && st.config) || {}
       // 优先用 host 的 /status.rules（lib/config.mjs 单一来源）；旧 host 缺字段时才回退。
       const lines = (st && Array.isArray(st.rules) && st.rules.length > 0 ? st.rules : null) || [
-        '每 ' + (cfg.intervalHours || '—') + ' 小时自动检查一次；首次开启会立即检查。',
-        '滚动 24 小时最多成功跟 ' + (cfg.dailyLimit || '—') + ' 栋，每轮最多 1 栋。',
+        '每 ' + (cfg.intervalHours || '—') + ' 小时自动检查一次；开启后按间隔检查，下一个计划时间显示在运行页。',
+        '滚动 24 小时最多成功跟 ' + (cfg.dailyLimit || '—') + ' 栋，每轮最多 ' + (cfg.roundLimit || 1) + ' 栋。',
         '只看楼尾最后一句在 ' + (cfg.lookbackHours || '—') + ' 小时内的楼（含边界）。',
         '复读成立：最近两句来自不同账号、仅去首尾空白后原文相同；主评论也算第一句。',
         '「哈哈哈哈」等常见反应需最近三句相同且来自三个不同账号连续复读。',
