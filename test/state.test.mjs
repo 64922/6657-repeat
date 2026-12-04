@@ -127,6 +127,23 @@ test('pending 在 24 小时窗口内占用额度，超过窗口自动释放占�
   assert.equal(quotaOf(state, NOW + 25 * HOUR, 3).remaining, 3)
 })
 
+test('待确认从尝试时刻起暂占一个名额，满 24 小时释放但该楼继续排除', () => {
+  const state = emptyState()
+  markPending(state, { ...cell('42'), attemptedAt: NOW, text: '等回执' })
+
+  // 23 小时 59 分仍占一个名额；恰好满 24 小时（at > now-24h 边界）不再占。
+  assert.equal(quotaOf(state, NOW + DAY - 1, 3).pending, 1)
+  assert.equal(quotaOf(state, NOW + DAY - 1, 3).remaining, 2)
+  assert.equal(quotaOf(state, NOW + DAY, 3).pending, 0)
+  assert.equal(quotaOf(state, NOW + DAY, 3).remaining, 3)
+
+  prune(state, NOW + DAY)
+  assert.deepEqual(state.pending, [])
+  assert.deepEqual(state.attempted, [{ bvid: 'BV1test', rootId: '42', at: NOW, outcome: 'released' }])
+  // 释放名额不等于解除排除：同一栋楼不能再被自动选中。
+  assert.equal(isExcluded(state, cell('42')), true)
+})
+
 test('prune 清理到期 pending 并记 released，但不解除该楼排除；未到期 pending 保持', () => {
   const state = emptyState()
   markPending(state, { ...cell('42'), attemptedAt: NOW - 25 * HOUR, text: '旧' })
