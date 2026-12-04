@@ -286,39 +286,25 @@ window.__ModuleLoader__.load({
     /**
      * 数字设置项的本地草稿与提交。
      * 为什么草稿留在本地：/status 每 5 秒轮询一次，直接受控会把正在输入的值冲掉。
+     * 这里只把输入字符串序列化成 number；是否为合法正整数由宿主 POST /config 判定，
+     * 客户端只显示返回的错误文本，不做校验与额度计算（ADR 0004）。
      */
     function useNumberForm(cfg, keys, tab, patch) {
-      const [draft, setDraft] = React.useState(null)
-      const [error, setError] = React.useState('')
-      React.useEffect(() => {
-        if (draft !== null) return
-        const next = {}
-        for (const key of keys) next[key] = String(cfg[key] ?? '')
-        setDraft(next)
-      }, [cfg, draft, keys])
-      const check = (key) => {
-        const value = Number(draft ? draft[key] : '')
-        if (!Number.isSafeInteger(value) || value <= 0) {
-          setError(NUMBER_FIELDS[key].label + '必须是正整数')
-          return null
-        }
-        setError('')
-        return value
-      }
+      const [draft, setDraft] = React.useState(() => {
+        const initial = {}
+        for (const key of keys) initial[key] = String(cfg[key] ?? '')
+        return initial
+      })
+      const valueOf = (key) => Number(draft ? draft[key] : '')
       const saveOne = (key) => {
-        const value = check(key)
-        if (value !== null) patch({ [key]: value }, NUMBER_FIELDS[key].label, tab)
+        patch({ [key]: valueOf(key) }, NUMBER_FIELDS[key].label, tab)
       }
       const saveAll = () => {
         const body = {}
-        for (const key of keys) {
-          const value = check(key)
-          if (value === null) return
-          body[key] = value
-        }
+        for (const key of keys) body[key] = valueOf(key)
         patch(body, '运行参数', tab)
       }
-      return { draft, setDraft, error, saveOne, saveAll }
+      return { draft, setDraft, saveOne, saveAll }
     }
 
     /** null = 还没读到；[] = 读到了空。轮询在运行中加速到 2 秒。 */
@@ -414,11 +400,10 @@ window.__ModuleLoader__.load({
         }
       }
       const progress = running && running.progress
-      // 本轮上限 = 每轮上限与剩余滚动额度的较小者；运行中也按同一口径提示。
+      // 本轮上限由宿主算好（/status.quota.roundCap = min(每轮上限, 剩余额度)）：
+      // 客户端只显示，不重复计算额度或上限（ADR 0004）。
       const quota = st.quota || {}
-      const roundLimit = Number(cfg.roundLimit) > 0 ? Number(cfg.roundLimit) : 1
-      const remaining = Number.isFinite(Number(quota.remaining)) ? Number(quota.remaining) : roundLimit
-      const roundCap = Math.max(0, Math.min(roundLimit, remaining))
+      const roundCap = Number(quota.roundCap) || 0
       const hint = '专用账号 ' + (account.bound && account.bound.nickname ? account.bound.nickname : (account.bound ? 'UID ' + account.bound.uid : '未绑定'))
         + ' · 滚动 24 小时最多成功跟 ' + (cfg.dailyLimit || 0) + ' 栋 · 开启后按间隔检查'
       return h(React.Fragment, null,
@@ -480,8 +465,7 @@ window.__ModuleLoader__.load({
           },
             h('div', { 'data-rp-inline': '' },
               h(NumberField, { form, fieldKey: 'lookbackHours' }),
-              h(Button, { primary: true, onClick: form.saveAll }, '保存'))),
-          form.error ? h('p', { 'data-rp-msg': '', 'data-tone': 'warn' }, form.error) : null),
+              h(Button, { primary: true, onClick: form.saveAll }, '保存')))),
         h(Msg, { msg }),
         h(RulesSection, { st }))
     }
@@ -491,11 +475,13 @@ window.__ModuleLoader__.load({
       const cfg = st.config || {}
       const quota = st.quota || {}
       const form = useNumberForm(cfg, ['intervalHours', 'dailyLimit'], 'quota', patch)
-      const limit = Number(quota.limit != null ? quota.limit : cfg.dailyLimit) || 0
+      // 额度与本轮上限都是宿主算好的只读结果：这里只格式化显示，不再回算 remaining/roundCap。
+      const limit = Number(quota.limit) || 0
       const used = Number(quota.used) || 0
       const pending = Number(quota.pending) || 0
-      const remaining = Number.isFinite(Number(quota.remaining)) ? Number(quota.remaining) : Math.max(0, limit - used)
-      // 每轮上限只认 1–3；非法值按默认 1 显示，与宿主 normalizeSettings 口径一致。
+      const remaining = Number(quota.remaining) || 0
+      const roundCap = Number(quota.roundCap) || 0
+      // 每轮上限只认 1–3；config 来自宿主 normalizeSettings，正常路径已经是合法值。
       const roundLimit = [1, 2, 3].includes(Number(cfg.roundLimit)) ? Number(cfg.roundLimit) : 1
       return h(Section, { title: '跟楼与额度' },
         h(Row, {
@@ -505,7 +491,7 @@ window.__ModuleLoader__.load({
           h(Badge, { text: '剩余 ' + remaining, tone: remaining > 0 ? 'good' : 'warn' })),
         h(Row, {
           label: '每轮跟楼上限',
-          desc: '一轮自动检查最多跟几栋不同主楼，默认 1 栋；实际仍受剩余额度约束（当前最多 ' + Math.min(roundLimit, Math.max(0, remaining)) + ' 栋）。',
+          desc: '一轮自动检查最多跟几栋不同主楼，默认 1 栋；实际仍受剩余额度约束（当前本轮最多 ' + roundCap + ' 栋）。',
         },
           h('div', { 'data-rp-inline': '' },
             [1, 2, 3].map((value) => h(Button, {
@@ -522,7 +508,6 @@ window.__ModuleLoader__.load({
             h(NumberField, { form, fieldKey: 'intervalHours' }),
             h(NumberField, { form, fieldKey: 'dailyLimit' }),
             h(Button, { primary: true, onClick: form.saveAll }, '保存'))),
-        form.error ? h('p', { 'data-rp-msg': '', 'data-tone': 'warn' }, form.error) : null,
         h(Msg, { msg }),
         h('p', { 'data-rp-note': '' }, '完整判定规则见「检索与判读」页的规则摘要。'))
     }

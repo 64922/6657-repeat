@@ -176,7 +176,7 @@ function statusSt(overrides = {}) {
       enabled: true, enabledAt: NOW - HOUR, lastCheckStartedAt: NOW - HOUR,
       nextDueAt: NOW + 5 * HOUR, firstRun: false, paused: null, waitUntil: null,
     },
-    quota: { limit: 3, used: 1, pending: 0, remaining: 2, windowHours: 24 },
+    quota: { limit: 3, used: 1, pending: 0, remaining: 2, roundCap: 2, windowHours: 24 },
     results: {},
     errors: [],
     credentials: { service: 'ok', recordPresent: true, legacyFilePresent: false },

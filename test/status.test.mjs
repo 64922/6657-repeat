@@ -149,7 +149,8 @@ test('/status 覆盖 ARCH §6 的全部字段并给出实际额度', async () =>
     paused: null,
     waitUntil: null,
   })
-  assert.deepEqual(view.quota, { limit: 3, used: 1, pending: 1, remaining: 1, windowHours: 24 })
+  // 客户端只显示宿主算好的本轮上限（ADR 0004）：quota 里直接给 roundCap。
+  assert.deepEqual(view.quota, { limit: 3, used: 1, pending: 1, remaining: 1, roundCap: 1, windowHours: 24 })
   // 规则摘要由 host 单一来源生成：设置页优先渲染这个字段，不再自己拼一份文案。
   assert.deepEqual(view.rules, ruleLines(CONFIG))
   assert.equal(view.rules.length > 0, true)
@@ -265,7 +266,28 @@ test('暂停状态与额度用尽如实展示', async () => {
   const { status } = makeStatus({ state })
   const view = await status()
   assert.deepEqual(view.schedule.paused, { kind: 'login-expired', reason: '登录已过期', at: NOW - 2 * HOUR })
-  assert.deepEqual(view.quota, { limit: 3, used: 3, pending: 0, remaining: 0, windowHours: 24 })
+  assert.deepEqual(view.quota, { limit: 3, used: 3, pending: 0, remaining: 0, roundCap: 0, windowHours: 24 })
+})
+
+test('/status.quota.roundCap 由宿主按每轮上限与剩余额度取小，非负整数', async () => {
+  const state = emptyState()
+  state.successes = [{
+    at: NOW - HOUR, bvid: 'BV1done', rootId: '1', rpid: '1', link: 'x',
+  }]
+  // dailyLimit 3、已成功 1 ⇒ remaining 2；roundLimit 2 ⇒ roundCap 2。
+  const { status } = makeStatus({ state, config: { ...CONFIG, roundLimit: 2 } })
+  const view = await status()
+  assert.equal(view.quota.remaining, 2)
+  assert.equal(view.quota.roundCap, 2)
+
+  // 额度比每轮上限更紧：roundCap 跟剩余额度走。
+  state.successes = [1, 2].map((hours) => ({
+    at: NOW - hours * HOUR, bvid: 'BV1done', rootId: String(hours), rpid: String(hours), link: 'x',
+  }))
+  const tight = await status()
+  assert.equal(tight.quota.remaining, 1)
+  assert.equal(tight.quota.roundCap, 1)
+  assert.equal(Number.isSafeInteger(view.quota.roundCap) && view.quota.roundCap >= 0, true)
 })
 
 test('login.verifyCached 抛错时状态页仍可用（不把网络故障当页面故障）', async () => {
