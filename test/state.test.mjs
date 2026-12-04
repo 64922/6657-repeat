@@ -303,12 +303,35 @@ test('toResultView 只保留展示字段，自动轮带 send 与 nextDueAt', () 
     internalField: '不该落盘',
   })
   assert.deepEqual(Object.keys(view).sort(), [
-    'chosen', 'error', 'examined', 'finishedAt', 'mode', 'modelSkipped',
-    'nextDueAt', 'outcome', 'reason', 'send',
+    'chosen', 'error', 'evaluated', 'examined', 'finishedAt', 'mode', 'modelSkipped',
+    'nextDueAt', 'notSelected', 'outcome', 'picks', 'reason', 'send', 'sends', 'skipCounts',
   ])
   assert.deepEqual(view.send, { status: 'sent', rpid: '9', at: NOW })
   assert.equal(view.nextDueAt, NOW + 6 * HOUR)
   assert.equal(toResultView(null), null)
   // 只读试跑不写 nextDueAt（自动计划与试跑无关）。
   assert.equal('nextDueAt' in toResultView({ mode: 'readonly', outcome: 'none' }), false)
+})
+
+test('toResultView 透传公开版展示字段，缺字段补空数组/空对象', () => {
+  const picks = [{ bvid: 'BV1test', rootId: '1', text: '原句', place: 1 }]
+  const evaluated = [{ bvid: 'BV1test', rootId: '1', decision: 'follow', context: [{ author: '1', text: '原句', at: NOW }] }]
+  const notSelected = [{ bvid: 'BV1test', rootId: '2', reason: '剩余额度不足' }]
+  const skipCounts = { 'tail-too-old': 2, quota: 1 }
+  const sends = [{ bvid: 'BV1test', rootId: '1', status: 'sent', rpid: '9', at: NOW }]
+  const view = toResultView({
+    mode: 'auto', outcome: 'chosen', examined: {}, picks, evaluated, notSelected, skipCounts, sends,
+  })
+  assert.deepEqual(view.picks, picks)
+  assert.deepEqual(view.evaluated, evaluated)
+  assert.deepEqual(view.notSelected, notSelected)
+  assert.deepEqual(view.skipCounts, skipCounts)
+  assert.deepEqual(view.sends, sends)
+
+  const empty = toResultView({ mode: 'readonly', outcome: 'none' })
+  assert.deepEqual(empty.picks, [])
+  assert.deepEqual(empty.evaluated, [])
+  assert.deepEqual(empty.notSelected, [])
+  assert.deepEqual(empty.skipCounts, {})
+  assert.deepEqual(empty.sends, [])
 })
