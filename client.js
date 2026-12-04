@@ -32,6 +32,19 @@ window.__ModuleLoader__.load({
       body: JSON.stringify(body || {}),
     }))
 
+    // 会话标签「跟楼记录」的显隐缓存（#20）：DSH 没有按会话隐藏 conversation.view 的开关，
+    // 只能靠隐藏探针问宿主 session-scope 后动态注册。缓存按 sessionId 记 match，
+    // 设置保存 / 窗口回前台 / 15 秒兜底轮询都会清空重查（契约 §9 的 15 秒上限）。
+    const SCOPE_TTL = 20_000
+    const scopeCache = new Map()
+    const scopeSubs = new Set()
+    const bumpScope = () => {
+      scopeCache.clear()
+      for (const fn of [...scopeSubs]) {
+        try { fn() } catch { /* 单个探针报错不影响别的 */ }
+      }
+    }
+
     const OUTCOME_TEXT = {
       would: '试跑选中',
       chosen: '已跟楼',
@@ -88,6 +101,27 @@ window.__ModuleLoader__.load({
       unknown: '待确认',
       failed: '未发送',
     }
+    // 跟楼记录（契约 §9）：筛选、轮次模式、候选状态与 13 个普通未命中原因的页面文案。
+    // 顺序与 lib/records.mjs 的 SKIP_KEYS 一致；页面只翻译宿主算好的计数，不重复判定。
+    const RECORD_FILTERS = [['all', '全部'], ['candidate', '候选'], ['sent', '已发送'], ['pending', '待确认']]
+    const RECORD_MODE_TEXT = { auto: '自动检查', readonly: '只读试跑' }
+    const RECORD_STATUS_TEXT = { candidate: '候选', sent: '已发送', pending: '待确认', failed: '失败', skipped: '跳过' }
+    const SKIP_TEXT = {
+      incomplete: '楼尾不完整',
+      'tail-too-old': '楼尾超出回看窗口',
+      'same-author': '同人连续回复',
+      'text-differs': '楼尾原文不同',
+      'common-reaction': '常见反应证据不足',
+      'account-participated': '专用账号已参与',
+      'already-attempted': '已发送或待确认',
+      mention: '提及了他人',
+      'model-skip': '模型跳过',
+      quota: '剩余额度不足',
+      'round-limit': '超出每轮上限',
+      'read-error': '读取失败',
+      'no-roots': '没有读到主楼',
+    }
+    const SKIP_KEYS = Object.keys(SKIP_TEXT)
 
     const CSS = `
 [data-rp-page]{display:flex;flex-direction:column;gap:12px;max-width:720px;color:var(--dsw-alias-label-primary,inherit);}
@@ -141,6 +175,15 @@ window.__ModuleLoader__.load({
 [data-rp-text]{color:var(--dsw-alias-label-primary,inherit);word-break:break-word;}
 [data-rp-link]{color:var(--dsw-alias-brand-primary,#4c8dff);text-decoration:none;word-break:break-all;}
 [data-rp-rules]{margin:0;padding-left:18px;font-size:12px;line-height:20px;color:var(--dsw-alias-label-secondary,#5b6068);}
+/* 跟楼记录：轮次卡片可折叠，轮头整行可点；组内候选复用 item/desc 排版，不再另造一套。 */
+[data-rp-records]{display:flex;flex-direction:column;gap:8px;}
+[data-rp-record]{display:flex;flex-direction:column;gap:4px;padding:10px 0;border-bottom:0.5px solid var(--dsw-alias-border-l2,#0002);}
+[data-rp-record]:last-child{border-bottom:none;}
+[data-rp-record-head]{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;text-align:left;appearance:none;background:none;border:none;padding:0;cursor:pointer;color:inherit;font:inherit;}
+[data-rp-record-head]:hover [data-rp-text]{text-decoration:underline;}
+[data-rp-record-body]{display:flex;flex-direction:column;gap:4px;padding-top:4px;}
+[data-rp-group]{display:flex;flex-direction:column;gap:2px;padding:6px 0 2px;}
+[data-rp-context]{margin:2px 0 0;padding-left:18px;font-size:12px;line-height:20px;color:var(--dsw-alias-label-secondary,#5b6068);}
 `
     // 焦点样式交给宿主自己的 :focus-visible，这里不写 outline；禁用按钮/开关无法聚焦，
     // 自然也不会出现焦点环（ADR 0004）。
@@ -413,7 +456,8 @@ window.__ModuleLoader__.load({
             running.maySend ? ' · 本轮可能发送，公开回复最多 ' + roundCap + ' 栋' : ' · 只读试跑，不会发送') : null,
           h(Msg, { msg }),
           runMsg ? h('p', { 'data-rp-msg': '' }, runMsg) : null),
-        h(ResultsSection, { st }))
+        h(ResultsSection, { st }),
+        h(RecordsSection, { st, patch }))
     }
 
     // ===== 检索与判读页：读取范围、模型、回看窗口与规则摘要 =====
@@ -975,6 +1019,236 @@ window.__ModuleLoader__.load({
                 ' · ' + fmtTime(success.at))
             : h('div', { 'data-rp-desc': '' }, '还没有成功跟楼。试跑和跳过不会覆盖这里。')))
     }
+    // ===== 跟楼记录（#20，契约 §9）：设置页内联与 conversation.view 共用同一份渲染 =====
+    /** 候选状态徽标色调：已发送算正常，待确认/失败需要提示，候选与跳过保持中性。 */
+    function recordStatusTone(status) {
+      if (status === 'sent') return 'good'
+      if (status === 'pending' || status === 'failed') return 'warn'
+      return ''
+    }
+    /** 筛选键 → 页面文案；未知键回「全部」，坏数据不能把筛选条弄没。 */
+    function recordFilterLabel(filter) {
+      return (RECORD_FILTERS.find(([key]) => key === filter) || RECORD_FILTERS[0])[1]
+    }
+    /** 普通未命中按契约 §5 的 13 个键翻译成中文计数；只显示真实发生的原因。 */
+    function skipCountsText(counts) {
+      const source = counts && typeof counts === 'object' ? counts : {}
+      return SKIP_KEYS
+        .map((key) => [key, Number(source[key]) || 0])
+        .filter(([, value]) => value > 0)
+        .map(([key, value]) => SKIP_TEXT[key] + ' ' + value)
+        .join(' · ')
+    }
+
+    /** 单栋候选：主楼原文、拟发原文、最近回复上下文、理由/证据、时间、原楼、状态与回复 ID。 */
+    function RecordCandidate({ item }) {
+      const context = Array.isArray(item.context) ? item.context : []
+      // context 首项是主评论（round 的 contextOf 口径），已在「主楼原文」里展示，回复只看其后。
+      const replies = context.slice(1)
+      const evidence = evidenceText(item.evidence)
+      return h('div', { 'data-rp-item': '' },
+        h('div', { 'data-rp-inline': '' },
+          h(Badge, { text: RECORD_STATUS_TEXT[item.status] || '候选', tone: recordStatusTone(item.status) }),
+          h('span', { 'data-rp-desc': '' }, '判读顺序 #' + (item.place || '—') + ' · 楼尾时间 ' + fmtTime(item.lastAt))),
+        item.rootText ? h('div', { 'data-rp-desc': '' }, '主楼原文：' + item.rootText) : null,
+        item.text ? h('div', { 'data-rp-text': '' }, '拟发原文：' + item.text) : null,
+        h('div', { 'data-rp-desc': '' }, '原楼：', h(ExtLink, { href: item.link }, item.link)),
+        h('div', { 'data-rp-desc': '' }, '最近回复：' + (replies.length ? '' : '（没有回复）')),
+        replies.length > 0 ? h('ul', { 'data-rp-context': '' }, replies.map((entry, index) => h('li', { key: 'reply-' + index },
+          (entry.author || '匿名') + '：' + (entry.text || '')))) : null,
+        item.reason ? h('div', { 'data-rp-desc': '' }, '判定理由：' + item.reason) : null,
+        evidence ? h('div', { 'data-rp-desc': '' }, evidence) : null,
+        item.rpid ? h('div', { 'data-rp-desc': '' }, '回复 ID：' + item.rpid) : null)
+    }
+
+    /** 单轮：折叠头（模式/时间/结果/实查/原因/错误）+ 展开后的未命中计数、回执、按视频分组候选。 */
+    function RecordRound({ round, filter, expanded, onToggle }) {
+      const examined = round.examined || {}
+      const groups = Array.isArray(round.groups) ? round.groups : []
+      const groupRows = []
+      for (const group of groups) {
+        const candidates = Array.isArray(group.rounds) ? group.rounds : []
+        // 筛选只作用于候选状态；全部模式下保留覆盖行，读取失败/无热评的视频也解释得清。
+        const visible = filter === 'all' ? candidates : candidates.filter((item) => item.status === filter)
+        if (filter !== 'all' && visible.length === 0) continue
+        const coverage = COVERAGE_STATUS_TEXT[group.status]
+        groupRows.push(h('div', { key: 'record-group-' + group.bvid, 'data-rp-group': '' },
+          h('div', { 'data-rp-label': '' }, '视频 ' + group.bvid + (group.title ? ' · ' + group.title : '')),
+          h('div', { 'data-rp-desc': '' }, '实读 ' + (group.read || 0) + '/' + (group.target || 0) + (coverage ? ' · ' + coverage : '')),
+          visible.map((item, index) => h(RecordCandidate, { key: group.bvid + '-' + item.rootId + '-' + index, item }))))
+      }
+      if (filter !== 'all' && groupRows.length === 0) {
+        groupRows.push(h('p', { key: 'record-filter-empty', 'data-rp-note': '' },
+          '本轮没有「' + recordFilterLabel(filter) + '」的候选楼。'))
+      }
+      return h('div', { 'data-rp-record': '' },
+        h('button', {
+          type: 'button',
+          'data-rp-record-head': '',
+          'aria-expanded': expanded ? 'true' : 'false',
+          onClick: () => onToggle(round.id, expanded),
+        },
+          h('span', { 'data-rp-text': '' },
+            (RECORD_MODE_TEXT[round.mode] || round.mode || '—') + ' · ' + fmtTime(round.finishedAt)
+              + ' · ' + (OUTCOME_TEXT[round.outcome] || round.outcome || '—')),
+          h('span', { 'data-rp-desc': '' }, expanded ? '收起' : '展开')),
+        h('div', { 'data-rp-desc': '' }, examinedText(examined)),
+        round.reason ? h('div', { 'data-rp-desc': '' }, round.reason) : null,
+        round.error ? h('div', { 'data-rp-desc': '' }, errorText(round.error)) : null,
+        expanded ? h('div', { 'data-rp-record-body': '' },
+          h('div', { 'data-rp-desc': '' }, '普通未命中：' + (skipCountsText(round.skipCounts) || '无')),
+          sendsRows(round, 'record-' + round.id),
+          notSelectedRows(round, 'record-' + round.id),
+          groupRows.length > 0 ? groupRows : h('p', { 'data-rp-note': '' }, '本轮没有判读过的候选楼。')) : null)
+    }
+
+    /**
+     * 记录视图（受控组件）：/records 已按新到旧返回，默认展开第一条。
+     * expandedId 为 null 表示「跟随最新」；空串表示用户把全部轮次都收起了。
+     */
+    function RecordsView({ rounds, total, filter = 'all', expandedId = null, onFilter = () => {}, onToggle = () => {} }) {
+      const list = Array.isArray(rounds) ? rounds : []
+      if (list.length === 0) {
+        return h('p', { 'data-rp-note': '' }, '还没有跟楼记录：先在「运行」页点一次只读试跑，或等一次自动检查完成后，这里会按轮次展示候选、跳过与发送结果。')
+      }
+      const expanded = expandedId === null ? list[0].id : expandedId
+      return h('div', { 'data-rp-records': '' },
+        h('div', { 'data-rp-inline': '', role: 'group', 'aria-label': '筛选跟楼记录' },
+          RECORD_FILTERS.map(([key, label]) => h(Button, {
+            key: 'record-filter-' + key,
+            primary: filter === key,
+            'aria-pressed': filter === key ? 'true' : 'false',
+            onClick: () => onFilter(key),
+          }, label))),
+        h('p', { 'data-rp-note': '' }, '共 ' + (Number(total) || list.length) + ' 轮记录（新到旧，保留最近 50 轮）'),
+        list.map((round) => h(RecordRound, {
+          key: round.id,
+          round,
+          filter,
+          expanded: round.id === expanded,
+          onToggle,
+        })))
+    }
+
+    /** 记录数据的状态壳：加载中 / 读取失败 / 空记录都有可读文案。 */
+    function RecordsPanel({ state, filter, expandedId, onFilter, onToggle, onRetry }) {
+      const current = state || {}
+      if (current.error) {
+        return h('div', { 'data-rp-item': '' },
+          h('p', { 'data-rp-msg': '', 'data-tone': 'warn' }, '读取跟楼记录失败：' + current.error),
+          h(Button, { onClick: onRetry || (() => {}) }, '重试'))
+      }
+      // data=null 同时覆盖「首次挂载尚未发请求」与「请求中」：先给读文案，避免闪现空记录。
+      if (!current.data) return h('p', { 'data-rp-note': '' }, '正在读取跟楼记录…')
+      return h(RecordsView, {
+        rounds: current.data.rounds,
+        total: current.data.total,
+        filter,
+        expandedId,
+        onFilter,
+        onToggle,
+      })
+    }
+
+    /** 读 /records?limit=50；enabled=false 时等用户点开再拉（设置页内联不白耗一个请求）。 */
+    function useRecords(enabled) {
+      const [state, setState] = React.useState({ loading: false, error: '', data: null })
+      const load = () => {
+        setState((old) => ({ loading: true, error: '', data: old && old.data ? old.data : null }))
+        jget('/records?limit=50')
+          .then((data) => {
+            if (data && data.ok === true) {
+              setState({
+                loading: false,
+                error: '',
+                data: { total: Number(data.total) || 0, rounds: Array.isArray(data.rounds) ? data.rounds : [] },
+              })
+            } else {
+              setState({ loading: false, error: (data && data.error) || '记录接口没有返回数据', data: null })
+            }
+          })
+          .catch((error) => {
+            // 读取失败也要有可读状态：保留错误文案，界面给「重试」。
+            setState({ loading: false, error: String(error && error.message ? error.message : error), data: null })
+          })
+      }
+      // 只在「刚打开」时自动拉；已有数据时不重复请求，重试走显式 reload。
+      React.useEffect(() => {
+        if (enabled && !state.data && !state.loading) load()
+      }, [enabled])
+      return [state, load]
+    }
+
+    /** 会话视图「跟楼记录」页签：读同一份 /records 数据。 */
+    function RecordsTab() {
+      const [state, reload] = useRecords(true)
+      const [filter, setFilter] = React.useState('all')
+      const [expandedId, setExpandedId] = React.useState(null)
+      return h('div', { 'data-rp-page': '' },
+        h('h2', { 'data-rp-title': '' }, '跟楼记录'),
+        h('p', { 'data-rp-intro': '' }, '每一轮按视频分组展示候选、跳过与发送结果；普通未命中按原因计数。设置页「运行」页也能查看同一份记录。'),
+        h(RecordsPanel, {
+          state,
+          filter,
+          expandedId,
+          onFilter: setFilter,
+          onToggle: (id, active) => setExpandedId(active ? '' : id),
+          onRetry: reload,
+        }))
+    }
+
+    /** 运行页底部：展示工作区选择 + 内联记录入口（页签数量不变）。 */
+    function RecordsSection({ st, patch }) {
+      const cfg = st.config || {}
+      const saved = typeof cfg.recordsWorkspace === 'string' ? cfg.recordsWorkspace : ''
+      const [workspaces, setWorkspaces] = React.useState([])
+      const [open, setOpen] = React.useState(false)
+      const [filter, setFilter] = React.useState('all')
+      const [expandedId, setExpandedId] = React.useState(null)
+      const [state, reload] = useRecords(open)
+      React.useEffect(() => {
+        jget('/workspaces')
+          .then((data) => {
+            if (data && data.ok === true && Array.isArray(data.workspaces)) setWorkspaces(data.workspaces)
+          })
+          .catch(() => {
+            // 取不到工作区列表时仍可留空/保留手填路径，记录本身照常能看。
+          })
+      }, [])
+      const options = workspaces.slice()
+      // 保存的路径可能来自手填或别的机器：下拉里补一项，避免 select 显示成别的值。
+      if (saved && !options.some((item) => item.path === saved)) options.unshift({ path: saved, name: saved })
+      const choose = (event) => {
+        // 保存成功后 patch 内部会 bumpScope：隐藏探针立刻按新工作区重查，不等 15 秒轮询。
+        patch({ recordsWorkspace: event.target.value }, '跟楼记录工作区', 'run')
+      }
+      const toggleOpen = () => setOpen((value) => !value)
+      return h(Section, { title: '跟楼记录' },
+        h(Row, {
+          label: '展示工作区',
+          desc: '选一个工作区后，该工作区会话顶部会出现「跟楼记录」标签；留空则不注册会话标签，仍可在这里查看全部历史。',
+        },
+          h('div', { 'data-rp-inline': '' },
+            h('select', {
+              'data-rp-input': '',
+              'data-wide': '',
+              'aria-label': '跟楼记录展示工作区',
+              value: saved,
+              onChange: choose,
+            },
+              h('option', { value: '' }, '不注册会话标签（仅设置页查看）'),
+              options.map((item) => h('option', { key: 'workspace-' + item.path, value: item.path }, item.name || item.path))),
+            h(Button, { onClick: toggleOpen }, open ? '收起跟楼记录' : '查看跟楼记录'))),
+        open ? h(RecordsPanel, {
+          state,
+          filter,
+          expandedId,
+          onFilter: setFilter,
+          onToggle: (id, active) => setExpandedId(active ? '' : id),
+          onRetry: reload,
+        }) : null)
+    }
+
     function RulesSection({ st }) {
       const cfg = (st && st.config) || {}
       // 优先用 host 的 /status.rules（lib/config.mjs 单一来源）；旧 host 缺字段时才回退。
@@ -1007,6 +1281,8 @@ window.__ModuleLoader__.load({
           if (r && r.ok) {
             setSt(old => old ? { ...old, config: r.config } : old)
             setMsg({ tone: 'good', text: (what || '设置') + '：已保存', tab: tabId })
+            // 工作区等设置保存后立刻重查会话范围：标签显隐要马上正确，不等 15 秒轮询。
+            try { bumpScope() } catch { /* 没有探针时忽略 */ }
           } else {
             setMsg({ tone: 'warn', text: (what || '设置') + '：' + ((r && r.error) || '保存失败'), tab: tabId })
           }
@@ -1043,6 +1319,23 @@ window.__ModuleLoader__.load({
       if (typeof ctx.effect === 'function') {
         ctx.effect(() => () => style.remove(), '6657-repeat: 设置页样式')
       }
+
+      // 窗口回到前台就重查「这个会话在哪个工作区」：用户在设置里改了工作区后，
+      // 不用刷新整页，切回来一会儿标签就跟着显隐。
+      const bumpOnFocus = () => { try { bumpScope() } catch { /* 忽略 */ } }
+      const bumpOnVisible = () => { if (!document.hidden) bumpOnFocus() }
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function'
+        && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        window.addEventListener('focus', bumpOnFocus)
+        document.addEventListener('visibilitychange', bumpOnVisible)
+        if (typeof ctx.effect === 'function') {
+          ctx.effect(() => () => {
+            window.removeEventListener('focus', bumpOnFocus)
+            document.removeEventListener('visibilitychange', bumpOnVisible)
+          }, '6657-repeat: 工作区缓存失效')
+        }
+      }
+
       const slots = ctx.slots || (typeof ctx.get === 'function' ? ctx.get('slots') : undefined)
       if (!slots || typeof slots.inject !== 'function') return
       slots.inject('settings.section', () => slots.register({
@@ -1051,13 +1344,106 @@ window.__ModuleLoader__.load({
         order: 30,
         label: '自动跟楼',
       }, RepeatSection))
+
+      // ⭐ 会话标签「跟楼记录」必须按当前会话的工作区动态注册/撤销：
+      //    conversation.view 是 list 槽，壳子会给每个注册项画标签，**没有按会话隐藏的开关**。
+      //    所以往每个会话都渲染的 composer 左边栏塞一个隐藏探针拿 sessionId，
+      //    让宿主（GET /session-scope）回答「这个会话在不在设置的工作区里」：
+      //      是 ⇒ 注册「跟楼记录」；不是 ⇒ 立刻撤销。recordsWorkspace 留空时同样不注册。
+      try {
+        let viewOff = null
+        let viewSlotReady = false
+        let lastInScope = false
+        const dropView = () => {
+          if (!viewOff) return
+          try { viewOff() } catch { /* 已经撤过了 */ }
+          viewOff = null
+        }
+        const ensureView = () => {
+          if (viewOff || !viewSlotReady) return
+          try {
+            viewOff = slots.register({
+              name: 'conversation.view',
+              id: '6657-repeat-records',
+              order: 60,
+              label: '跟楼记录',
+              scope: 'session',
+            }, () => h(RecordsTab))
+          } catch { viewOff = null }
+        }
+        // 槽位就绪之前 register 会被拒；inject 的回调就是「槽位已经在了」的信号。
+        slots.inject('conversation.view', () => {
+          viewSlotReady = true
+          if (lastInScope) ensureView()   // 探针比槽位先跑完时补一次
+          return () => { viewSlotReady = false; dropView() }
+        })
+        const ScopeProbe = ({ sessionId }) => {
+          const [nonce, setNonce] = React.useState(0)
+          // 设置保存 / 窗口回前台 / 15 秒兜底轮询都会 bumpScope ⇒ 重查一次。
+          React.useEffect(() => {
+            const fn = () => setNonce((value) => value + 1)
+            scopeSubs.add(fn)
+            return () => { scopeSubs.delete(fn) }
+          }, [])
+          React.useEffect(() => {
+            const timer = setInterval(() => bumpScope(), 15_000)
+            timer.unref?.()
+            return () => clearInterval(timer)
+          }, [])
+          React.useEffect(() => {
+            const sid = String(sessionId || '')
+            // 拿不到 sessionId（槽位没给 / 老版本）：不注册标签，避免在没有工作区概念时乱显示。
+            if (!sid) { lastInScope = false; dropView(); return () => {} }
+            const hit = scopeCache.get(sid)
+            if (hit && Date.now() - hit.at < SCOPE_TTL) {
+              lastInScope = hit.match
+              if (hit.match) ensureView(); else dropView()
+              return () => {}
+            }
+            // 没缓存 / 缓存过期：先收起来（宁可晚一帧出现，也别让标签在别的会话上闪），再问宿主。
+            dropView()
+            let alive = true
+            jget('/session-scope?session=' + encodeURIComponent(sid))
+              .then((result) => {
+                if (!alive) return
+                // 宿主正常应答才算数；scope 为空表示设置里没选展示工作区，此时也不注册标签
+                // （契约 §9：recordsWorkspace 非空且会话在该工作区里才显示）。
+                const match = Boolean(result && result.ok === true && result.scope && result.match)
+                lastInScope = match
+                scopeCache.set(sid, { match, at: Date.now() })
+                if (match) ensureView(); else dropView()
+              })
+              .catch(() => {
+                if (!alive) return
+                lastInScope = false
+                dropView()
+              })
+            return () => { alive = false }
+          }, [sessionId, nonce])
+          // 探针卸载（切到没有会话的首页/别的面板）⇒ 把标签收起来。
+          React.useEffect(() => () => { dropView() }, [])
+          return h('span', { 'data-rp-scope-probe': '', style: { display: 'none' } })
+        }
+        slots.inject('conversation.input.left', () => slots.register({
+          name: 'conversation.input.left',
+          id: '6657-repeat-scope',
+          order: 5,
+        }, (props) => h(ScopeProbe, props || {})))
+      } catch {
+        // 没有这些槽位就算了：设置页「运行」页的记录入口仍然可用。
+      }
     }
 
     return {
       inject: ['slots'],
       apply,
       // 离线渲染测试入口：纯展示组件与纯函数，不含业务状态。
-      __test: { fmtTime, nextCheckText, mismatchGuide, ResultsSection, RulesSection, SettingsShell, RunTab, SearchTab, QuotaTab, AccountTab, ModelSection, SampleResult, modelActualText, TAB_ITEMS },
+      __test: {
+        fmtTime, nextCheckText, mismatchGuide, ResultsSection, RulesSection, SettingsShell,
+        RunTab, SearchTab, QuotaTab, AccountTab, ModelSection, SampleResult, modelActualText, TAB_ITEMS,
+        // 跟楼记录（#20）：记录视图与状态壳都是无 hooks 的受控组件，便于离线断言。
+        RecordsTab, RecordsSection, RecordsView, RecordsPanel, RecordRound, skipCountsText, RECORD_FILTERS,
+      },
     }
   },
 })

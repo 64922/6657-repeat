@@ -78,7 +78,7 @@ test('client.js 自注册外壳：id 等于包名，factory 返回 settings.sect
   assert.equal(typeof plugin.apply, 'function')
 })
 
-test('apply：注入样式并注册 settings.section（id/order/label 正确）', async () => {
+test('apply：注入样式并注册 settings.section 与跟楼记录探针（id/order/label 正确）', async () => {
   const { document, styles } = fakeDocument()
   globalThis.document = document
   let loaded = null
@@ -90,8 +90,9 @@ test('apply：注入样式并注册 settings.section（id/order/label 正确）'
   const { ctx, disposers } = fakeCtx(slots)
   assert.doesNotThrow(() => plugin.apply(ctx))
 
-  assert.deepEqual(injected, ['settings.section'])
-  assert.equal(registered.length, 1)
+  // 设置页 + 会话标签的两个槽位都要接：conversation.view 只有隐藏探针确认工作区后才注册。
+  assert.deepEqual(injected, ['settings.section', 'conversation.view', 'conversation.input.left'])
+  assert.equal(registered.length, 2)
   assert.deepEqual(registered[0].spec, {
     name: 'settings.section',
     id: '6657-repeat',
@@ -99,6 +100,12 @@ test('apply：注入样式并注册 settings.section（id/order/label 正确）'
     label: '自动跟楼',
   })
   assert.equal(typeof registered[0].component, 'function')
+  assert.deepEqual(registered[1].spec, {
+    name: 'conversation.input.left',
+    id: '6657-repeat-scope',
+    order: 5,
+  })
+  assert.equal(typeof registered[1].component, 'function')
 
   assert.equal(styles.length, 1)
   assert.equal(styles[0].attrs['data-plugin-css'], 'dsh-6657-repeat')
