@@ -144,6 +144,10 @@ test('ruleLines 生成包含间隔、额度、回看、复读与专用账号规�
   assert.match(text, /常见反应/)
   assert.match(text, /专用账号/)
   assert.match(text, /已参与/)
+  // 首次开启不再立即检查：只说明按间隔检查，计划时间在运行页可见。
+  assert.match(lines[0], /开启后按间隔检查/)
+  assert.match(lines[0], /下一个计划时间显示在运行页/)
+  assert.equal(text.includes('首次开启会立即检查'), false)
 })
 
 test('ruleLines 对缺省配置也能生成规则', () => {
@@ -151,6 +155,7 @@ test('ruleLines 对缺省配置也能生成规则', () => {
   assert.match(text, /6 小时/)
   assert.match(text, /3 栋/)
   assert.match(text, /72 小时/)
+  assert.equal(text.includes('首次开启会立即检查'), false)
 })
 
 test('normalizeSettings 只接受契约范围内的公开版字段，越界回到默认', () => {
@@ -222,6 +227,7 @@ test('ruleLines 用每轮跟楼上限生成额度短句', () => {
   const text = ruleLines({ dailyLimit: 5, roundLimit: 3 }).join('\n')
   assert.match(text, /最多成功跟 5 栋/)
   assert.match(text, /每轮最多 3 栋/)
+  assert.equal(text.includes('每轮最多 1 栋'), false)
 })
 
 

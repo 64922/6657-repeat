@@ -91,13 +91,19 @@ function statusSt(overrides = {}) {
       stateDir: 'C:\\Users\\tester\\.dsh\\6657-repeat',
       dshHomeSource: 'auto',
     },
-    config: { autoEnabled: true, intervalHours: 6, dailyLimit: 3, lookbackHours: 72, rootsTarget: 20, dshHome: '', revision: 3 },
+    config: {
+      autoEnabled: true, intervalHours: 6, dailyLimit: 3, lookbackHours: 72,
+      rootsTarget: 20, roundLimit: 2, dshHome: '', revision: 3,
+    },
     rules: ['Host 规则甲：只看最近 72 小时', 'Host 规则乙：滚动额度'],
     settingsWritable: true,
     account: { bound: { uid: 123456, nickname: '测试专用号' }, status: 'ok', checkedAt: NOW },
     model: { provider: 'deepseek', model: 'deepseek-chat', signedIn: true },
     running: null,
-    schedule: { enabled: true, lastCheckStartedAt: NOW - HOUR, nextDueAt: NOW + 5 * HOUR, paused: null, waitUntil: null },
+    schedule: {
+      enabled: true, enabledAt: NOW - HOUR, lastCheckStartedAt: NOW - HOUR,
+      nextDueAt: NOW + 5 * HOUR, firstRun: false, paused: null, waitUntil: null,
+    },
     quota: { limit: 3, used: 1, pending: 0, remaining: 2, windowHours: 24 },
     results: {},
     errors: [],
@@ -152,13 +158,15 @@ test('点击页签回调页签 id；只渲染当前页内容', async () => {
   assert.equal(text(quotaTree).includes('RUN-ONLY'), false)
 })
 
-test('运行页：启用开关、立即检查、只读试跑与最近结果同页', async () => {
+test('运行页：启用开关、立即运行并跟楼、只读试跑与最近结果同页', async () => {
   const { __test } = await loadClient()
   const tree = __test.RunTab({ st: statusSt(), patch: () => {}, optim: {}, msg: null, refresh: () => {} })
   const out = text(tree)
 
   assert.match(out, /启用自动跟楼/)
-  assert.match(out, /立即检查/)
+  assert.match(out, /立即运行并跟楼/)
+  // 按钮旁写明本轮上限：min(roundLimit, 剩余额度) = min(2, 2)。
+  assert.match(out, /本轮最多跟 2 栋/)
   assert.match(out, /只读试跑/)
   assert.match(out, /最近结果/)
   assert.equal(out.includes('规则摘要'), false, '运行页不应混入其他页内容')
@@ -166,6 +174,35 @@ test('运行页：启用开关、立即检查、只读试跑与最近结果同�
   const switches = find(tree, node => node.props && node.props.role === 'switch')
   assert.equal(switches.length, 1)
   assert.equal(switches[0].props['aria-checked'], 'true')
+})
+
+test('关闭自动跟楼：只保留只读试跑，不出现立即运行并跟楼与计划时间', async () => {
+  const { __test } = await loadClient()
+  const st = statusSt({
+    config: { ...statusSt().config, autoEnabled: false },
+    schedule: {
+      enabled: false, enabledAt: NOW - HOUR, lastCheckStartedAt: null,
+      nextDueAt: null, firstRun: true, paused: null, waitUntil: null,
+    },
+  })
+  const tree = __test.RunTab({ st, patch: () => {}, optim: {}, msg: null, refresh: () => {} })
+  const out = text(tree)
+
+  assert.match(out, /只读试跑/)
+  assert.equal(out.includes('立即运行并跟楼'), false, '关闭时不能有公开运行入口')
+})
+
+test('本轮上限取每轮上限与剩余额度较小者；额度用尽显示 0 栋', async () => {
+  const { __test } = await loadClient()
+  const capped = statusSt({ quota: { limit: 3, used: 2, pending: 0, remaining: 1, windowHours: 24 } })
+  assert.match(text(__test.RunTab({ st: capped, patch: () => {}, optim: {}, msg: null, refresh: () => {} })), /本轮最多跟 1 栋/)
+
+  const exhausted = statusSt({ quota: { limit: 3, used: 3, pending: 0, remaining: 0, windowHours: 24 } })
+  assert.match(text(__test.RunTab({ st: exhausted, patch: () => {}, optim: {}, msg: null, refresh: () => {} })), /本轮最多跟 0 栋/)
+
+  // 运行中的自动轮也展示同一上限。
+  const running = statusSt({ running: { mode: 'auto', startedAt: NOW, progress: null, maySend: true } })
+  assert.match(text(__test.RunTab({ st: running, patch: () => {}, optim: {}, msg: null, refresh: () => {} })), /公开回复最多 2 栋/)
 })
 
 test('检索与判读页：模型、回看窗口与规则摘要同页', async () => {
@@ -177,7 +214,7 @@ test('检索与判读页：模型、回看窗口与规则摘要同页', async ()
   assert.match(out, /回看窗口/)
   assert.match(out, /规则摘要/)
   assert.match(out, /Host 规则甲/)
-  assert.equal(out.includes('立即检查'), false, '检索页不应混入运行操作')
+  assert.equal(out.includes('立即运行并跟楼'), false, '检索页不应混入运行操作')
   assert.equal(find(tree, node => node.props && node.props.type === 'number').length, 1, '回看窗口输入框仍在')
 })
 
@@ -231,7 +268,7 @@ test('账号与诊断页：扫码、运行环境与版本诊断同页', async ()
   assert.match(out, /诊断/)
   assert.match(out, /插件版本/)
   assert.match(out, /0\.2\.0/)
-  assert.equal(out.includes('立即检查'), false, '账号页不应混入运行操作')
+  assert.equal(out.includes('立即运行并跟楼'), false, '账号页不应混入运行操作')
   assert.equal(find(tree, node => node.props && node.props.type === 'text').length, 1, '数据目录输入框仍在')
 })
 
@@ -346,8 +383,8 @@ test('运行中的按钮保持禁用且文字可读', async () => {
   const tree = __test.RunTab({ st, patch: () => {}, optim: {}, msg: null, refresh: () => {} })
   const buttons = find(tree, node => node.props && node.props['data-rp-btn'] !== undefined)
 
-  const auto = buttons.find(button => text(button).includes('立即检查'))
-  assert.ok(auto, '运行中「立即检查」仍要渲染')
+  const auto = buttons.find(button => text(button).includes('立即运行并跟楼'))
+  assert.ok(auto, '运行中「立即运行并跟楼」仍要渲染')
   assert.equal(auto.props.disabled, true)
   const trial = buttons.find(button => text(button).includes('试跑进行中'))
   assert.ok(trial, '运行中「只读试跑」仍要渲染')

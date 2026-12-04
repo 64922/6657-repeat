@@ -1,15 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { createEngine } from '../lib/engine.mjs'
 import { isDue, nextDueAt, nextWakeAt, pauseFromResult } from '../lib/scheduler.mjs'
 import { emptyState, normalizeState } from '../lib/state.mjs'
-import { apply, Config } from '../index.js'
 
 const NOW = Date.parse('2026-12-03T12:00:00.000Z')
 const HOUR = 3600_000
+const DAY = 24 * HOUR
 const CONFIG = { autoEnabled: true, intervalHours: 6, dailyLimit: 3, lookbackHours: 72, dshHome: '' }
 
 /** 只改 auto 字段的 state 副本；其余形状与真实状态一致。 */
@@ -64,18 +61,26 @@ async function until(predicate, label = '条件', timeoutMs = 1000) {
   }
 }
 
-test('nextDueAt：从未检查返回 null；有开始时间则按「开始时间 + 间隔」而不是结束时间', () => {
+test('nextDueAt：基准是「上次检查开始时间 ?? 开启时间」+ 间隔；都没有时返回 null', () => {
   assert.equal(nextDueAt({ lastCheckStartedAt: null, intervalHours: 6 }), null)
   assert.equal(nextDueAt({ lastCheckStartedAt: undefined, intervalHours: 6 }), null)
   assert.equal(nextDueAt({ lastCheckStartedAt: NOW, intervalHours: 6 }), NOW + 6 * HOUR)
   // 修改间隔后由派生计算自动生效，不需要写回 state。
   assert.equal(nextDueAt({ lastCheckStartedAt: NOW, intervalHours: 2 }), NOW + 2 * HOUR)
+  // 首次开启还没有上次检查：基准是开启时间，不是「立即」。
+  assert.equal(nextDueAt({ enabledAt: NOW, intervalHours: 6 }), NOW + 6 * HOUR)
+  assert.equal(nextDueAt({ lastCheckStartedAt: null, enabledAt: NOW, intervalHours: 2 }), NOW + 2 * HOUR)
+  // 同一启用周期内（上次检查晚于开启时间），以检查时间为基准。
+  assert.equal(nextDueAt({ lastCheckStartedAt: NOW, enabledAt: NOW - 10 * HOUR, intervalHours: 6 }), NOW + 6 * HOUR)
+  // 停用很久后再开启：旧检查时间早于本次开启时间，基准必须是 enabledAt（契约 §3）。
+  assert.equal(nextDueAt({ lastCheckStartedAt: NOW - 30 * DAY, enabledAt: NOW, intervalHours: 6 }), NOW + 6 * HOUR)
   // 非法间隔没有到期时间；配置层会保证正整数，这里只防御坏值。
   assert.equal(nextDueAt({ lastCheckStartedAt: NOW, intervalHours: 0 }), null)
   assert.equal(nextDueAt({ lastCheckStartedAt: NOW, intervalHours: 'x' }), null)
 })
 
-test('isDue：从未运行立即到期；未到点/恰好到点/过期；改小间隔立即到期', () => {
+test('isDue：未到点/恰好到点/过期；改小间隔立即到期', () => {
+  // 没有开启时间也没有检查时间的历史状态（v1 之前）才退回「立即到期」。
   assert.equal(isDue({ state: autoState(), config: CONFIG, now: NOW }), true)
 
   // 上次开始于 1 小时前、间隔 6 小时：还差 5 小时。
@@ -90,6 +95,55 @@ test('isDue：从未运行立即到期；未到点/恰好到点/过期；改小�
     config: { ...CONFIG, intervalHours: 1 },
     now: NOW,
   }), true)
+})
+
+test('首次开启：按开启时间 + 间隔到期，不在开启瞬间到期；重启后仍按原计划', () => {
+  const firstEnabled = autoState({ enabledAt: NOW })
+  assert.equal(isDue({ state: firstEnabled, config: CONFIG, now: NOW }), false)
+  assert.equal(isDue({ state: firstEnabled, config: CONFIG, now: NOW + 6 * HOUR - 1 }), false)
+  assert.equal(isDue({ state: firstEnabled, config: CONFIG, now: NOW + 6 * HOUR }), true)
+  assert.equal(nextWakeAt({ state: firstEnabled, config: CONFIG }), NOW + 6 * HOUR)
+
+  // 重启后只剩已落盘的 enabledAt：计划时间不变，不会因为重启提前跑。
+  const restarted = autoState({ enabledAt: NOW - 5 * HOUR, nextDueAt: null })
+  assert.equal(isDue({ state: restarted, config: CONFIG, now: NOW }), false)
+  assert.equal(nextWakeAt({ state: restarted, config: CONFIG }), NOW + HOUR)
+  assert.equal(isDue({ state: restarted, config: CONFIG, now: NOW + HOUR }), true)
+
+  // 上次检查开始时间优先于开启时间。
+  assert.equal(isDue({
+    state: autoState({ enabledAt: NOW - 10 * HOUR, lastCheckStartedAt: NOW - HOUR }),
+    config: CONFIG,
+    now: NOW,
+  }), false)
+
+  // 停用很久后再开启：旧 lastCheckStartedAt 早于本次 enabledAt，计划仍从开启时间起算，
+  // 不能因为旧检查时间 + 间隔落在过去就立刻开跑（契约 §3）。
+  const reopened = autoState({ enabledAt: NOW, lastCheckStartedAt: NOW - 30 * DAY })
+  assert.equal(isDue({ state: reopened, config: CONFIG, now: NOW + 5 * 60_000 }), false)
+  assert.equal(nextWakeAt({ state: reopened, config: CONFIG }), NOW + 6 * HOUR)
+  assert.equal(isDue({ state: reopened, config: CONFIG, now: NOW + 6 * HOUR }), true)
+})
+
+test('首次开启的计划时刻到达后，checkDue 才启动第一轮', async () => {
+  const clock = { current: NOW }
+  const h = harness({ state: autoState(), now: () => clock.current })
+  await h.engine.syncConfig({
+    before: { ...CONFIG, autoEnabled: false },
+    after: CONFIG,
+  })
+  assert.equal(h.state.auto.enabledAt, NOW)
+  assert.equal(h.state.auto.nextDueAt, NOW + 6 * HOUR)
+
+  assert.equal(h.engine.checkDue(NOW + HOUR).started, false)
+  assert.equal(h.calls.runs, 0)
+
+  clock.current = NOW + 6 * HOUR
+  assert.equal(h.engine.checkDue(clock.current).started, true)
+  await until(() => h.state.running === null, '计划时刻的第一轮')
+  assert.equal(h.calls.runs, 1)
+  assert.equal(h.state.auto.lastCheckStartedAt, NOW + 6 * HOUR)
+  assert.equal(h.state.auto.nextDueAt, NOW + 12 * HOUR)
 })
 
 test('isDue：暂停或平台等待未到时都不到期（哪怕已经错过多个周期）', () => {
@@ -173,6 +227,13 @@ test('engine.checkDue：未启用 / 未到期 / 暂停 / 到期启动，运行�
   const off = harness({ config: { ...CONFIG, autoEnabled: false } })
   assert.deepEqual(off.engine.checkDue(NOW), { started: false, reason: '未启用' })
   assert.equal(off.calls.runs, 0)
+
+  // 首次开启：只给出计划时间，不在开启瞬间跑第一轮。
+  const firstEnabled = harness({ state: autoState({ enabledAt: NOW }) })
+  const planned = firstEnabled.engine.checkDue(NOW)
+  assert.equal(planned.started, false)
+  assert.equal(planned.nextDueAt, NOW + 6 * HOUR)
+  assert.equal(firstEnabled.calls.runs, 0)
 
   const notYet = harness({ state: autoState({ lastCheckStartedAt: NOW - HOUR }) })
   const waiting = notYet.engine.checkDue(NOW)
@@ -292,6 +353,21 @@ test('onLoginVerified：同 UID 清除暂停与等待，不同 UID 保持账号�
   assert.equal(state.auto.paused.reason, '扫码账号与绑定账号不一致')
   assert.ok(h.persisted.length >= 3)
 
+  // 宿主缺少凭据服务（#12）：用户换到带凭据服务的 profile 后重新扫码，同 UID 扫码成功
+  // 应自动解除暂停，不能让页面一直显示「缺少凭据服务」逼用户手点恢复。
+  state.auto.paused = { kind: 'credentials', reason: 'DSH 缺少凭据服务，已暂停绑定与发送', at: NOW }
+  state.auto.notBefore = NOW + HOUR
+  assert.deepEqual(await h.engine.onLoginVerified({ uid: '42', nickname: '专用号' }), { resumed: true })
+  assert.equal(state.auto.paused, null)
+  assert.equal(state.auto.notBefore, null)
+
+  // 不同 UID 扫码仍按错号处理，不能借机解除凭据暂停。
+  state.auto.paused = { kind: 'credentials', reason: 'DSH 缺少凭据服务，已暂停绑定与发送', at: NOW }
+  const otherAccount = await h.engine.onLoginVerified({ uid: '99', nickname: '别的号' })
+  assert.equal(otherAccount.resumed, false)
+  assert.equal(state.auto.paused.kind, 'wrong-account')
+  assert.match(state.auto.paused.reason, /不一致/)
+
   // 平台要求的人工验证不能靠重新扫码绕过：同 UID 登录也不清这个暂停，仍需 /resume。
   state.auto.paused = { kind: 'verification', reason: '需要人工验证', at: NOW }
   state.auto.notBefore = NOW + HOUR
@@ -335,130 +411,3 @@ test('state.normalizeState 容错读取 auto.notBefore：缺字段/坏值回 nul
   assert.equal(normalizeState({ auto: { lastCheckStartedAt: NOW, paused: { kind: 'login-expired', reason: 'x', at: 1 } } }).auto.paused.kind, 'login-expired')
 })
 
-test('/config 首次开启：保存后立即触发 checkDue，不必等 60 秒 tick', async (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'repeat-first-enable-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  const timers = []
-  const registered = []
-  const disposers = []
-  let revision = 0
-  const settings = {
-    describe: () => [{ ns: 'repeat-review', revision }],
-    async update() { revision += 1 },
-    configure: () => () => {},
-  }
-  const configEditor = { entries: () => [{ options: { id: 'repeat-review', name: 'dsh-6657-repeat' } }] }
-  const connection = {
-    fetch: {
-      register(route) {
-        registered.push(route)
-        return async () => {}
-      },
-    },
-  }
-  const ctx = {
-    get(name) {
-      if (name === 'dshHomePath') return () => root
-      if (name === 'settings') return settings
-      if (name === 'configEditor') return configEditor
-      if (name === 'connection') return connection
-      return undefined
-    },
-    inject(deps, callback) {
-      for (const dep of deps) {
-        if (dep === 'connection') callback({ connection, effect: (fn) => { disposers.push(fn()) } })
-        if (dep === 'settings') callback({ settings, effect: (fn) => { disposers.push(fn()) } })
-      }
-    },
-    effect: (fn) => { disposers.push(fn()) },
-    interval: (callback, ms) => {
-      timers.push({ callback, ms })
-      return () => {}
-    },
-    tools: { register: () => {} },
-    logger: { info() {}, warn() {} },
-    fiber: {},
-  }
-  t.after(() => {
-    for (const dispose of disposers) {
-      const cleanup = typeof dispose === 'function' ? dispose() : null
-      if (cleanup && typeof cleanup.then === 'function') cleanup.catch(() => {})
-    }
-  })
-
-  // 初始关闭：启动 tick 不会起自动轮。
-  apply(ctx, Config({ dshHome: root, autoEnabled: false }))
-  assert.deepEqual(timers.map((timer) => timer.ms), [60_000])
-  const file = join(root, '6657-repeat', 'state.json')
-  const readState = () => {
-    try {
-      return JSON.parse(readFileSync(file, 'utf8'))
-    } catch {
-      return null
-    }
-  }
-
-  const configRoute = registered.find((route) => route.path === '/api/6657-repeat/config')
-  assert.ok(configRoute, '缺少 /config 路由')
-  // 首次开启由保存路径立即 checkDue：没有凭据服务时 verifyAccount 直接报 CREDENTIALS_UNAVAILABLE，不联网。
-  const response = await configRoute.fetch(new Request('http://127.0.0.1/api/6657-repeat/config', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ autoEnabled: true }),
-  }))
-  const saved = await response.json()
-  assert.equal(saved.ok, true)
-  assert.equal(saved.config.autoEnabled, true)
-
-  await until(() => readState()?.auto?.lastOutcome != null, '保存配置后的自动检查')
-  const state = readState()
-  assert.equal(state.auto.lastOutcome, 'error')
-  assert.equal(state.auto.paused.kind, 'credentials')
-  assert.match(state.auto.paused.reason, /缺少凭据服务/)
-  assert.equal(state.results.lastAuto.mode, 'auto')
-  assert.equal(state.results.lastAuto.send, null)
-  // 全程没有依赖 60 秒定时器。
-  assert.equal(timers.length, 1)
-})
-
-test('index 装配：启动 tick 到期即跑一轮；无凭据服务时暂停凭据并停止后续轮次', async (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'repeat-tick-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  const timers = []
-  const ctx = {
-    get: (key) => (key === 'dshHomePath' ? () => root : undefined),
-    inject: () => {},
-    effect: (fn) => { fn() },
-    interval: (callback, ms) => {
-      timers.push({ callback, ms })
-      return () => {}
-    },
-    tools: { register: () => {} },
-    logger: { info() {}, warn() {} },
-    fiber: {},
-  }
-
-  // 启用 + 从未检查 ⇒ 启动那次 tick 就到期；没有凭据服务时 verifyAccount 直接失败，不联网。
-  apply(ctx, Config({ autoEnabled: true, dshHome: root }))
-  assert.deepEqual(timers.map((timer) => timer.ms), [60_000])
-
-  const file = join(root, '6657-repeat', 'state.json')
-  const readState = () => {
-    try {
-      return JSON.parse(readFileSync(file, 'utf8'))
-    } catch {
-      return null
-    }
-  }
-  await until(() => readState()?.auto?.lastOutcome != null, '启动 tick 自动检查')
-  const saved = readState()
-  assert.equal(saved.auto.lastOutcome, 'error')
-  assert.equal(saved.auto.paused.kind, 'credentials')
-  assert.ok(Math.abs(Date.now() - saved.auto.lastCheckStartedAt) < 10_000)
-  assert.equal(saved.results.lastAuto.mode, 'auto')
-
-  // 暂停中再次 tick：checkDue 被暂停挡住，不会再写 lastCheckStartedAt。
-  timers[0].callback()
-  await new Promise((resolve) => setTimeout(resolve, 30))
-  assert.equal(readState().auto.lastCheckStartedAt, saved.auto.lastCheckStartedAt)
-})

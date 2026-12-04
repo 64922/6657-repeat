@@ -82,6 +82,7 @@ test('/status 覆盖 ARCH §6 的全部字段并给出实际额度', async () =>
   // 上次开始于 5 小时前、间隔 6 小时：到期 NOW+1h。nextDueAt 由 lastCheckStartedAt 派生，
   // 不再回读 state.auto.nextDueAt，避免重启/改间隔后展示旧值。
   state.auto.lastCheckStartedAt = NOW - 5 * HOUR
+  state.auto.enabledAt = NOW - 10 * HOUR
   state.auto.nextDueAt = NOW + 1 * HOUR
   state.auto.lastOutcome = 'chosen'
   state.results.lastAuto = { mode: 'auto', outcome: 'chosen', send: { status: 'sent', rpid: '9', at: NOW - 5 * HOUR }, nextDueAt: NOW + 1 * HOUR }
@@ -130,8 +131,10 @@ test('/status 覆盖 ARCH §6 的全部字段并给出实际额度', async () =>
   assert.deepEqual(view.running, running)
   assert.deepEqual(view.schedule, {
     enabled: true,
+    enabledAt: NOW - 10 * HOUR,
     lastCheckStartedAt: NOW - 5 * HOUR,
     nextDueAt: NOW + HOUR,
+    firstRun: false,
     paused: null,
     waitUntil: null,
   })
@@ -199,6 +202,20 @@ test('设置服务不可用时 settingsWritable=false，诊断写进 errors，�
   assert.equal(view.settingsWritable, false)
   assert.equal(view.config.revision, null)
   assert.deepEqual(view.errors, errors)
+})
+
+test('首次开启：schedule 给出 enabledAt 与 firstRun，nextDueAt 按开启时间派生', async () => {
+  const state = emptyState()
+  state.auto.enabledAt = NOW
+  state.auto.nextDueAt = NOW + 6 * HOUR
+  const { status } = makeStatus({ state })
+  const view = await status()
+
+  assert.equal(view.schedule.enabled, true)
+  assert.equal(view.schedule.enabledAt, NOW)
+  assert.equal(view.schedule.lastCheckStartedAt, null)
+  assert.equal(view.schedule.firstRun, true)
+  assert.equal(view.schedule.nextDueAt, NOW + 6 * HOUR)
 })
 
 test('平台要求等待时 nextDueAt 推迟到 notBefore，并单独给出 waitUntil', async () => {

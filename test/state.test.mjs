@@ -32,9 +32,16 @@ const success = (hoursAgo, rootId = '1') => ({
 test('emptyState 覆盖 ARCH §4 的全部字段，normalize 后保持可用', () => {
   const state = emptyState()
   assert.deepEqual(state, {
-    version: 1,
+    version: 2,
     login: { boundUid: null, nickname: null, lastVerifiedAt: null, status: 'none' },
-    auto: { lastCheckStartedAt: null, nextDueAt: null, paused: null, notBefore: null, lastOutcome: null },
+    auto: {
+      enabledAt: null,
+      lastCheckStartedAt: null,
+      nextDueAt: null,
+      paused: null,
+      notBefore: null,
+      lastOutcome: null,
+    },
     successes: [],
     pending: [],
     attempted: [],
@@ -62,7 +69,7 @@ test('normalizeState 容忍旧文件、缺字段与错误类型，不丢失仍�
     legacyField: true,
   })
 
-  assert.equal(state.version, 1)
+  assert.equal(state.version, 2)
   assert.equal(state.login.boundUid, '10001')
   assert.equal(state.login.nickname, '专用号')
   // 未知状态回落 none，避免界面读到没有定义的徽标。
@@ -79,6 +86,40 @@ test('normalizeState 容忍旧文件、缺字段与错误类型，不丢失仍�
   assert.equal(state.attempted[0].outcome, 'released')
   assert.deepEqual(state.results, { lastAuto: null, lastTrial: { outcome: 'none' }, lastSuccess: null })
   assert.equal('legacyField' in state, false)
+})
+
+test('v1 → v2 迁移：缺 enabledAt 时回落到 lastCheckStartedAt，额度/待确认/去重记录全部保留', () => {
+  const migrated = normalizeState({
+    version: 1,
+    login: { boundUid: 10001, nickname: '专用号', lastVerifiedAt: NOW - HOUR, status: 'ok' },
+    auto: { lastCheckStartedAt: NOW - 5 * HOUR, nextDueAt: NOW + HOUR, paused: null, notBefore: null, lastOutcome: 'chosen' },
+    successes: [success(1)],
+    pending: [{ bvid: 'BV1test', rootId: '7', attemptedAt: NOW - HOUR, text: '等回执' }],
+    attempted: [{ bvid: 'BV1test', rootId: '8', at: NOW - DAY, outcome: 'sent' }],
+    results: { lastAuto: { outcome: 'chosen' } },
+  })
+
+  assert.equal(migrated.version, 2)
+  // 升级用户的「开启时间」用上次检查开始时间近似，重启后仍能按原计划计算到期。
+  assert.equal(migrated.auto.enabledAt, NOW - 5 * HOUR)
+  assert.equal(migrated.auto.lastCheckStartedAt, NOW - 5 * HOUR)
+  assert.equal(migrated.login.boundUid, '10001')
+  assert.equal(migrated.successes.length, 1)
+  assert.equal(migrated.pending.length, 1)
+  assert.equal(migrated.attempted.length, 1)
+  assert.equal(migrated.results.lastAuto.outcome, 'chosen')
+})
+
+test('enabledAt：显式值优先于 lastCheckStartedAt；显式 null 不被回落覆盖', () => {
+  // 关闭自动跟楼后保留的 enabledAt 不能被上次检查时间改写。
+  assert.equal(
+    normalizeState({ auto: { enabledAt: NOW - 2 * HOUR, lastCheckStartedAt: NOW } }).auto.enabledAt,
+    NOW - 2 * HOUR,
+  )
+  // 从未开启过的 v2 状态：enabledAt 明确为 null，不拿 lastCheckStartedAt 冒充开启时间。
+  assert.equal(normalizeState({ auto: { enabledAt: null, lastCheckStartedAt: NOW } }).auto.enabledAt, null)
+  // 外部写入的坏值按缺失处理，回落而不是变成 NaN。
+  assert.equal(normalizeState({ auto: { enabledAt: 'nope', lastCheckStartedAt: NOW } }).auto.enabledAt, NOW)
 })
 
 test('quotaOf：只计最近 24 小时的已成功与待确认，边界按 at > now-24h', () => {
