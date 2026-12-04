@@ -138,6 +138,10 @@ npm test
 | 实测环境 | Windows 桌面 DSH 0.2.2-rc.5，宿主 Node v24.15.0 |
 | 文档 | 本文件 + README 安装/升级说明 + `docs/DETAIL.md` 插件详情页 |
 
+安装包已在本地打包并核对内容（47 个文件：`index.js`、`client.js`、`lib/` 26 个模块、`locale/`、`docs/`、`GLOSSARY.md`、`icon.svg`、`cordis.patch.yml`），并在一个全新的 `web` 模板 profile 里用 `dsh plugin --profile fresh add <解压目录>` 安装成功：profile 的 `package.json` 记录 `dsh-6657-repeat 1.0.0`，`--dump-config` 合成出 `id: repeat-review / name: dsh-6657-repeat`。**该全新 profile 的运行时激活（真正加载插件）未验证**，因此 §4 仍把「全新 profile 安装」列为待验的运行时部分。
+
+发布动作（推送分支、打 tag、创建 GitHub Release、关闭工单）在 2026-12-04 21:00 前后因本机代理 `127.0.0.1:7890` 不可用而未能执行；按仓库约定不改为直连。
+
 ## 6. 结论
 
 | 项目 | 结论 |
