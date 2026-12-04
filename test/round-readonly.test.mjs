@@ -44,7 +44,7 @@ function hotRoot(rootId) {
 
 /** 合成快照 source：只按调用顺序返回预置数据，并在 errors 指定的位置返回 RoundError。 */
 function makeSource({ videos, roots = {}, threads = {}, errors = {} }) {
-  const calls = { discover: 0, hotRoots: [], thread: [] }
+  const calls = { discover: 0, hotRoots: [], thread: [], rootTargets: [] }
   return {
     calls,
     async discover() {
@@ -52,11 +52,12 @@ function makeSource({ videos, roots = {}, threads = {}, errors = {} }) {
       if (errors.discover) return { error: errors.discover }
       return { videos, coverage: { searched: videos.length, tagged: videos.length, videos: videos.length } }
     },
-    async hotRoots(video) {
+    async hotRoots(video, options = {}) {
       calls.hotRoots.push(video.bvid)
+      calls.rootTargets.push(options.target)
       if (errors.hotRoots?.[video.bvid]) return { error: errors.hotRoots[video.bvid] }
       const list = roots[video.bvid] ?? []
-      return { roots: list, coverage: { target: 10, read: list.length } }
+      return { roots: list, coverage: { target: options.target ?? 20, read: list.length } }
     },
     async thread(video, root) {
       const key = `${video.bvid}:${root.id}`
@@ -93,11 +94,11 @@ function makePersist() {
   return persist
 }
 
-async function runRoundFor({ source, judge, state = history(), send = makeSend(), persist = makePersist(), verifyAccount = async () => fixture.account, onProgress = () => {}, signal, mode = 'readonly' }) {
+async function runRoundFor({ source, judge, state = history(), send = makeSend(), persist = makePersist(), verifyAccount = async () => fixture.account, onProgress = () => {}, signal, mode = 'readonly', getConfig = () => fixture.config }) {
   const result = await runRound({
     mode,
     now: NOW,
-    getConfig: () => fixture.config,
+    getConfig,
     state,
     persist,
     verifyAccount,
@@ -110,7 +111,7 @@ async function runRoundFor({ source, judge, state = history(), send = makeSend()
   return { result, state, send, persist }
 }
 
-test('部分读取（3/10）仍从已核实楼中选出一栋，只读不发送也不写状态', async () => {
+test('部分读取（3/20）仍从已核实楼中选出一栋，只读不发送也不写状态', async () => {
   const source = makeSource({
     videos: [VIDEO_A],
     roots: { [VIDEO_A.bvid]: [hotRoot('5001'), hotRoot('5002'), hotRoot('5003')] },
@@ -132,7 +133,7 @@ test('部分读取（3/10）仍从已核实楼中选出一栋，只读不发送�
   assert.equal(result.outcome, 'would')
   assert.equal(result.error, null)
   assert.equal(result.send, null)
-  assert.deepEqual(result.examined, { videos: 1, roots: 3, threads: 3, candidates: 1, perVideo: [{ bvid: VIDEO_A.bvid, target: 10, read: 3 }] })
+  assert.deepEqual(result.examined, { videos: 1, roots: 3, threads: 3, candidates: 1, perVideo: [{ bvid: VIDEO_A.bvid, title: VIDEO_A.title, target: 20, read: 3, status: 'short' }] })
   assert.deepEqual(result.chosen, { // 契约 §4：chosen = picks[0]，记录带 rootText 与原楼序号
     bvid: VIDEO_A.bvid,
     aid: VIDEO_A.aid,
@@ -193,7 +194,7 @@ test('最新候选优先：跨视频选末句最新的一栋', async () => {
   assert.equal(result.chosen.bvid, VIDEO_B.bvid)
   assert.equal(result.chosen.rootId, '6001')
   assert.equal(result.chosen.text, '新梗')
-  assert.deepEqual(result.examined, { videos: 2, roots: 2, threads: 2, candidates: 2, perVideo: [{ bvid: VIDEO_A.bvid, target: 10, read: 1 }, { bvid: VIDEO_B.bvid, target: 10, read: 1 }] })
+  assert.deepEqual(result.examined, { videos: 2, roots: 2, threads: 2, candidates: 2, perVideo: [{ bvid: VIDEO_A.bvid, title: VIDEO_A.title, target: 20, read: 1, status: 'short' }, { bvid: VIDEO_B.bvid, title: VIDEO_B.title, target: 20, read: 1, status: 'short' }] })
 })
 
 test('热评去重：同一 rootId 出现在多个视频时只读一次楼尾、只判一次', async () => {
@@ -213,7 +214,7 @@ test('热评去重：同一 rootId 出现在多个视频时只读一次楼尾、
   assert.deepEqual(source.calls.thread, [`${VIDEO_A.bvid}:7001`])
   assert.equal(judge.calls.length, 1)
   assert.equal(result.outcome, 'would')
-  assert.deepEqual(result.examined, { videos: 2, roots: 1, threads: 1, candidates: 1, perVideo: [{ bvid: VIDEO_A.bvid, target: 10, read: 1 }, { bvid: VIDEO_B.bvid, target: 10, read: 1 }] })
+  assert.deepEqual(result.examined, { videos: 2, roots: 1, threads: 1, candidates: 1, perVideo: [{ bvid: VIDEO_A.bvid, title: VIDEO_A.title, target: 20, read: 1, status: 'short' }, { bvid: VIDEO_B.bvid, title: VIDEO_B.title, target: 20, read: 1, status: 'short' }] })
 })
 
 test('读取中断：立即结束本轮，原样保留错误与已查数量', async () => {
@@ -235,8 +236,119 @@ test('读取中断：立即结束本轮，原样保留错误与已查数量', as
   assert.deepEqual(result.error, readError)
   assert.equal(result.chosen.rootId, '5001') // 契约 §4：中断前已判读的楼仍在 picks
   assert.equal(result.reason.includes('请求过于频繁'), true)
-  assert.deepEqual(result.examined, { videos: 1, roots: 2, threads: 1, candidates: 1, perVideo: [{ bvid: VIDEO_A.bvid, target: 10, read: 2 }] })
+  assert.deepEqual(result.examined, { videos: 1, roots: 2, threads: 1, candidates: 1, perVideo: [{ bvid: VIDEO_A.bvid, title: VIDEO_A.title, target: 20, read: 2, status: 'error' }] })
+  assert.equal(result.skipCounts['read-error'], 1, '读取楼尾失败按读取失败计数')
   assert.equal(send.calls.length, 0)
+})
+
+test('热评读取失败：失败视频记为 error、已查数量保留，再按错误策略结束本轮', async () => {
+  const readError = { kind: 'rate-limit', code: -509, message: '请求过于频繁', at: NOW }
+  const source = makeSource({
+    videos: [VIDEO_A, VIDEO_B],
+    roots: { [VIDEO_A.bvid]: [hotRoot('5101')] },
+    threads: {
+      [`${VIDEO_A.bvid}:5101`]: makeThread('5101', [
+        { author: '1001', text: '已读梗', at: NOW - 2 * HOUR },
+        { author: '1002', text: '已读梗', at: NOW - 1 * HOUR },
+      ]),
+    },
+    errors: { hotRoots: { [VIDEO_B.bvid]: readError } },
+  })
+  const judge = makeJudge({ 已读梗: { follow: false, commonReaction: false, reason: '先不接' } })
+  const { result, send } = await runRoundFor({ source, judge })
+
+  assert.equal(result.outcome, 'error')
+  assert.deepEqual(result.error, readError)
+  // 失败视频不能静默消失：已成功的视频照常计数，失败视频单独一行 error。
+  assert.deepEqual(result.examined, {
+    videos: 1,
+    roots: 1,
+    threads: 1,
+    candidates: 1,
+    perVideo: [
+      { bvid: VIDEO_A.bvid, title: VIDEO_A.title, target: 20, read: 1, status: 'short' },
+      { bvid: VIDEO_B.bvid, title: VIDEO_B.title, target: 20, read: 0, status: 'error' },
+    ],
+  })
+  assert.equal(result.skipCounts['read-error'], 1)
+  assert.equal(send.calls.length, 0)
+})
+
+test('每视频覆盖状态：读满 ok、实读不足 short、无可见热评 empty、楼尾不完整 incomplete', async () => {
+  const video = (kind) => ({ bvid: `BV1st${kind}`, aid: 9000, title: `状态${kind}`, tags: ['玩机器'] })
+  const [okVideo, incompleteVideo, shortVideo, emptyVideo] = ['ok', 'incomplete', 'short', 'empty'].map(video)
+  const source = makeSource({
+    videos: [okVideo, incompleteVideo, shortVideo, emptyVideo],
+    roots: {
+      [okVideo.bvid]: Array.from({ length: 10 }, (_, i) => hotRoot(`70${i}`)),
+      [incompleteVideo.bvid]: ['7101', '7102', '7103'].map(hotRoot),
+      [shortVideo.bvid]: ['7201', '7202', '7203'].map(hotRoot),
+      [emptyVideo.bvid]: [],
+    },
+    threads: {
+      [`${incompleteVideo.bvid}:7101`]: makeThread('7101', [
+        { author: '1001', text: '楼尾梗', at: NOW - 2 * HOUR },
+        { author: '1002', text: '楼尾梗', at: NOW - 1 * HOUR },
+      ], false),
+    },
+  })
+  const { result } = await runRoundFor({ source, judge: makeJudge(), getConfig: () => ({ ...fixture.config, rootsTarget: 10 }) })
+
+  assert.deepEqual(result.examined.perVideo, [
+    { bvid: okVideo.bvid, title: okVideo.title, target: 10, read: 10, status: 'ok' },
+    // 楼尾不完整优先于“实读不足”展示：这栋楼根本不能判读。
+    { bvid: incompleteVideo.bvid, title: incompleteVideo.title, target: 10, read: 3, status: 'incomplete' },
+    { bvid: shortVideo.bvid, title: shortVideo.title, target: 10, read: 3, status: 'short' },
+    { bvid: emptyVideo.bvid, title: emptyVideo.title, target: 10, read: 0, status: 'empty' },
+  ])
+  assert.deepEqual(source.calls.rootTargets, [10, 10, 10, 10], '每视频读取目标来自配置')
+  assert.equal(result.skipCounts.incomplete, 1)
+  assert.equal(result.skipCounts['no-roots'], 1)
+})
+
+test('rootsTarget 配置为 40 时按 40 栋读取并记入覆盖目标', async () => {
+  const source = makeSource({
+    videos: [VIDEO_A],
+    roots: { [VIDEO_A.bvid]: ['8401', '8402'].map(hotRoot) },
+  })
+  const { result } = await runRoundFor({
+    source, judge: makeJudge(), getConfig: () => ({ ...fixture.config, rootsTarget: 40 }),
+  })
+  assert.deepEqual(source.calls.rootTargets, [40])
+  assert.deepEqual(result.examined.perVideo[0], {
+    bvid: VIDEO_A.bvid, title: VIDEO_A.title, target: 40, read: 2, status: 'short',
+  })
+})
+
+test('普通未命中分类：楼尾过旧与常见反应各计 1，模型跳过不混进 #14 的桶', async () => {
+  const source = makeSource({
+    videos: [VIDEO_A],
+    roots: { [VIDEO_A.bvid]: ['8301', '8302', '8303'].map(hotRoot) },
+    threads: {
+      [`${VIDEO_A.bvid}:8301`]: makeThread('8301', [
+        { author: '1001', text: '旧梗', at: NOW - 101 * HOUR },
+        { author: '1002', text: '旧梗', at: NOW - 100 * HOUR },
+      ]),
+      [`${VIDEO_A.bvid}:8302`]: makeThread('8302', [
+        { author: '1001', text: '常见梗', at: NOW - 2 * HOUR },
+        { author: '1002', text: '常见梗', at: NOW - 1 * HOUR },
+      ]),
+      [`${VIDEO_A.bvid}:8303`]: makeThread('8303', [
+        { author: '1003', text: '模型跳过梗', at: NOW - 2 * HOUR },
+        { author: '1004', text: '模型跳过梗', at: NOW - 1 * HOUR },
+      ]),
+    },
+  })
+  const judge = makeJudge({
+    常见梗: { follow: true, commonReaction: true, reason: '这是常见反应' },
+    模型跳过梗: { follow: false, commonReaction: false, reason: '先不接' },
+  })
+  const { result } = await runRoundFor({ source, judge })
+
+  assert.equal(result.skipCounts['tail-too-old'], 1)
+  assert.equal(result.skipCounts['common-reaction'], 1, '常见反应缺少三人证据按硬规则计数')
+  assert.equal(result.skipCounts['model-skip'], 1, '只有“模型判断不跟”进 model-skip；常见反应缺证据已在 common-reaction 计数')
+  assert.equal(result.modelSkipped.length, 2, '模型跳过仍保留在旧展示字段')
 })
 
 test('source 抛普通异常时规整为 SOURCE_ERROR，并保留已查数量', async () => {
@@ -245,7 +357,8 @@ test('source 抛普通异常时规整为 SOURCE_ERROR，并保留已查数量', 
   const { result, send } = await runRoundFor({ source, judge: makeJudge() })
   assert.equal(result.outcome, 'error')
   assert.deepEqual(result.error, { kind: 'unknown', code: 'SOURCE_ERROR', message: '读取楼尾时崩溃', at: NOW })
-  assert.deepEqual(result.examined, { videos: 1, roots: 1, threads: 0, candidates: 0, perVideo: [{ bvid: VIDEO_A.bvid, target: 10, read: 1 }] })
+  assert.deepEqual(result.examined, { videos: 1, roots: 1, threads: 0, candidates: 0, perVideo: [{ bvid: VIDEO_A.bvid, title: VIDEO_A.title, target: 20, read: 1, status: 'error' }] })
+  assert.equal(result.skipCounts['read-error'], 1)
   assert.equal(send.calls.length, 0)
 })
 
@@ -404,7 +517,24 @@ test('已参与、预览不足、楼尾转向、同人连发、实际提及不�
     `${VIDEO_A.bvid}:8106`, `${VIDEO_A.bvid}:8107`, `${VIDEO_A.bvid}:8108`,
   ])
   assert.equal(judge.calls.length, 1)
-  assert.deepEqual(result.examined, { videos: 1, roots: 8, threads: 6, candidates: 1, perVideo: [{ bvid: VIDEO_A.bvid, target: 10, read: 8 }] })
+  assert.deepEqual(result.examined, { videos: 1, roots: 8, threads: 6, candidates: 1, perVideo: [{ bvid: VIDEO_A.bvid, title: VIDEO_A.title, target: 20, read: 8, status: 'incomplete' }] })
+  // 每栋楼只按真实原因入桶：排除记录、楼尾不完整、转向、同人连发、账号已参与、实际提及各 1。
+  assert.deepEqual(result.skipCounts, {
+    incomplete: 1,
+    'tail-too-old': 0,
+    'same-author': 1,
+    'text-differs': 1,
+    'common-reaction': 0,
+    'account-participated': 1,
+    'already-attempted': 2,
+    mention: 1,
+    'read-error': 0,
+    'no-roots': 0,
+    // #16 负责的三类未命中，同一份 skipCounts 合并展示。
+    'model-skip': 0,
+    quota: 0,
+    'round-limit': 0,
+  })
 })
 
 test('模型判读抛错时结束本轮，保留判读错误码且不发送', async () => {

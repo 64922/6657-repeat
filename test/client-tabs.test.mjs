@@ -91,7 +91,7 @@ function statusSt(overrides = {}) {
       stateDir: 'C:\\Users\\tester\\.dsh\\6657-repeat',
       dshHomeSource: 'auto',
     },
-    config: { autoEnabled: true, intervalHours: 6, dailyLimit: 3, lookbackHours: 72, dshHome: '', revision: 3 },
+    config: { autoEnabled: true, intervalHours: 6, dailyLimit: 3, lookbackHours: 72, rootsTarget: 20, dshHome: '', revision: 3 },
     rules: ['Host 规则甲：只看最近 72 小时', 'Host 规则乙：滚动额度'],
     settingsWritable: true,
     account: { bound: { uid: 123456, nickname: '测试专用号' }, status: 'ok', checkedAt: NOW },
@@ -173,6 +173,29 @@ test('检索与判读页：模型、回看窗口与规则摘要同页', async ()
   assert.equal(out.includes('立即检查'), false, '检索页不应混入运行操作')
   assert.equal(find(tree, node => node.props && node.props.type === 'number').length, 1, '回看窗口输入框仍在')
 })
+
+test('检索与判读页：每视频热门主楼读取目标可选 10/20/40 并存到 /config', async () => {
+  const { __test } = await loadClient()
+  const calls = []
+  const tree = __test.SearchTab({
+    st: statusSt(),
+    patch: (body, what, tab) => calls.push({ body, what, tab }),
+    msg: null,
+  })
+  const out = text(tree)
+  assert.match(out, /每视频热门主楼读取目标/)
+  assert.match(out, /主楼/)
+
+  const choices = find(tree, node => node.props && node.props['data-rp-btn'] !== undefined
+    && ['10', '20', '40'].includes(text(node).trim()))
+  assert.deepEqual(choices.map(button => text(button).trim()), ['10', '20', '40'])
+  // 当前值 20 高亮，点 40 立即保存到检索页的设置里。
+  assert.equal(choices[1].props['data-primary'], '')
+  assert.equal(choices[0].props['data-primary'], undefined)
+  choices[2].props.onClick()
+  assert.deepEqual(calls, [{ body: { rootsTarget: 40 }, what: '每视频主楼读取目标', tab: 'search' }])
+})
+
 
 test('跟楼与额度页：检查间隔、滚动额度与保存按钮同页', async () => {
   const { __test } = await loadClient()

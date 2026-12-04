@@ -41,6 +41,15 @@ function withRoundLimit(roundLimit) {
 
 const idsOf = (rows) => rows.map((row) => `${row.bvid}:${row.rootId}`)
 
+/** #16 只负责这三个分类键；其余普通未命中键归 #14，合并后共用一个 skipCounts。 */
+function assertSkipCounts(result, expected) {
+  const counts = result.skipCounts
+  assert.deepEqual(
+    { 'model-skip': counts['model-skip'], quota: counts.quota, 'round-limit': counts['round-limit'] },
+    expected,
+  )
+}
+
 function makeThread(rootId, lines, complete = true) {
   return {
     entries: lines.map((line, index) => ({
@@ -202,7 +211,7 @@ test('每轮跟楼上限 1/2/3 按楼尾从新到旧截断，未入选楼写明�
     assert.deepEqual(result.picks.map((item) => item.rootId), ['5201', '6201', '7201'].slice(0, limit))
     assert.equal(result.notSelected.length, 3 - limit)
     for (const item of result.notSelected) assert.equal(item.reason, '超出每轮上限')
-    assert.deepEqual(result.skipCounts, { 'model-skip': 0, quota: 0, 'round-limit': 3 - limit })
+    assertSkipCounts(result, { 'model-skip': 0, quota: 0, 'round-limit': 3 - limit })
     assert.equal(send.calls.length, 0)
   }
 })
@@ -213,7 +222,7 @@ test('每轮上限受剩余滚动额度约束：剩 1 栋只拟跟一栋，剩 0
   assert.equal(limited.result.outcome, 'would')
   assert.deepEqual(idsOf(limited.result.picks), [`${VIDEO_A.bvid}:5201`])
   assert.deepEqual(limited.result.notSelected.map((item) => item.reason), ['剩余额度不足', '剩余额度不足'])
-  assert.deepEqual(limited.result.skipCounts, { 'model-skip': 0, quota: 2, 'round-limit': 0 })
+  assertSkipCounts(limited.result, { 'model-skip': 0, quota: 2, 'round-limit': 0 })
   assert.equal(limited.send.calls.length, 0)
 
   const exhausted = history()
@@ -228,7 +237,7 @@ test('每轮上限受剩余滚动额度约束：剩 1 栋只拟跟一栋，剩 0
   assert.equal(empty.result.chosen.rootId, '5201', '额度用尽仍保留本来会跟的第一栋')
   assert.equal(empty.result.notSelected.length, 3)
   for (const item of empty.result.notSelected) assert.equal(item.reason, '剩余额度不足')
-  assert.deepEqual(empty.result.skipCounts, { 'model-skip': 0, quota: 3, 'round-limit': 0 })
+  assertSkipCounts(empty.result, { 'model-skip': 0, quota: 3, 'round-limit': 0 })
   assert.match(empty.result.reason, /额度/)
   assert.equal(empty.send.calls.length, 0)
 })
@@ -305,7 +314,7 @@ test('picks、evaluated、notSelected 形状固定，context 取主评论加最�
   ])
   assert.equal(result.evaluated[1].decision, 'skip')
   assert.equal(result.evaluated[1].status, 'skipped')
-  assert.deepEqual(result.skipCounts, { 'model-skip': 1, quota: 0, 'round-limit': 0 })
+  assertSkipCounts(result, { 'model-skip': 1, quota: 0, 'round-limit': 0 })
   assert.deepEqual(result.modelSkipped.map((item) => item.rootId), ['6401'])
 })
 

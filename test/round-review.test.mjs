@@ -118,8 +118,12 @@ test('每个视频的主楼覆盖数记入 examined.perVideo，最多保留 20 �
   assert.equal(result.outcome, 'none')
   assert.equal(result.examined.videos, 21)
   assert.equal(result.examined.perVideo.length, 20, 'perVideo 最多 20 条')
-  assert.deepEqual(result.examined.perVideo[0], { bvid: 'BV1review0', target: 10, read: 0 })
-  assert.deepEqual(result.examined.perVideo[1], { bvid: 'BV1review1', target: 10, read: 1 })
+  assert.deepEqual(result.examined.perVideo[0], {
+    bvid: 'BV1review0', title: '合成视频 0', target: 10, read: 0, status: 'empty',
+  })
+  assert.deepEqual(result.examined.perVideo[1], {
+    bvid: 'BV1review1', title: '合成视频 1', target: 10, read: 1, status: 'short',
+  })
   assert.equal(result.examined.perVideo[19].bvid, 'BV1review19')
 
   // 展示视图保留每视频覆盖；旧结果缺字段时补空数组，客户端不用判 undefined。
