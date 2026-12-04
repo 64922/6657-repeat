@@ -347,6 +347,21 @@ test('onLoginVerified：同 UID 清除暂停与等待，不同 UID 保持账号�
   assert.equal(state.auto.paused.reason, '扫码账号与绑定账号不一致')
   assert.ok(h.persisted.length >= 3)
 
+  // 宿主缺少凭据服务（#12）：用户换到带凭据服务的 profile 后重新扫码，同 UID 扫码成功
+  // 应自动解除暂停，不能让页面一直显示「缺少凭据服务」逼用户手点恢复。
+  state.auto.paused = { kind: 'credentials', reason: 'DSH 缺少凭据服务，已暂停绑定与发送', at: NOW }
+  state.auto.notBefore = NOW + HOUR
+  assert.deepEqual(await h.engine.onLoginVerified({ uid: '42', nickname: '专用号' }), { resumed: true })
+  assert.equal(state.auto.paused, null)
+  assert.equal(state.auto.notBefore, null)
+
+  // 不同 UID 扫码仍按错号处理，不能借机解除凭据暂停。
+  state.auto.paused = { kind: 'credentials', reason: 'DSH 缺少凭据服务，已暂停绑定与发送', at: NOW }
+  const otherAccount = await h.engine.onLoginVerified({ uid: '99', nickname: '别的号' })
+  assert.equal(otherAccount.resumed, false)
+  assert.equal(state.auto.paused.kind, 'wrong-account')
+  assert.match(state.auto.paused.reason, /不一致/)
+
   // 平台要求的人工验证不能靠重新扫码绕过：同 UID 登录也不清这个暂停，仍需 /resume。
   state.auto.paused = { kind: 'verification', reason: '需要人工验证', at: NOW }
   state.auto.notBefore = NOW + HOUR
