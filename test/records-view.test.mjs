@@ -98,6 +98,23 @@ const skipCounts = (overrides = {}) => ({
   ...overrides,
 })
 
+/** 宿主 /status.skipLabels 的下发形状：客户端不再维护键表与中文文案。 */
+const hostSkipLabels = [
+  { key: 'incomplete', label: '楼尾不完整' },
+  { key: 'tail-too-old', label: '楼尾超出回看窗口' },
+  { key: 'same-author', label: '同人连续回复' },
+  { key: 'text-differs', label: '楼尾原文不同' },
+  { key: 'common-reaction', label: '常见反应证据不足' },
+  { key: 'account-participated', label: '专用账号已参与' },
+  { key: 'already-attempted', label: '已发送或待确认' },
+  { key: 'mention', label: '提及了他人' },
+  { key: 'model-skip', label: '模型跳过' },
+  { key: 'quota', label: '剩余额度不足' },
+  { key: 'round-limit', label: '超出每轮上限' },
+  { key: 'read-error', label: '读取失败' },
+  { key: 'no-roots', label: '没有读到主楼' },
+]
+
 function candidateRecord(overrides = {}) {
   return {
     bvid: 'BV1recA',
@@ -150,6 +167,7 @@ function statusSt(overrides = {}) {
       rootsTarget: 20, roundLimit: 2, dshHome: '', recordsWorkspace: '', revision: 3,
     },
     rules: [],
+    skipLabels: hostSkipLabels,
     settingsWritable: true,
     account: { bound: { uid: 10001, nickname: '测试专用号' }, status: 'ok', checkedAt: NOW },
     model: { provider: 'deepseek', model: 'deepseek-chat', available: true, signedIn: true, error: null, source: 'follow' },
@@ -282,12 +300,12 @@ test('筛选：全部 / 候选 / 已发送 / 待确认各自只展示对应状�
   assert.deepEqual(picked, ['pending'])
 })
 
-test('普通未命中按 13 键中文计数：只显示真实发生的原因，零值不打扰', async () => {
+test('普通未命中按宿主下发的 13 键标签计数：只显示真实发生的原因，零值不打扰', async () => {
   const { __test } = await loadClient()
   const round = roundRecord({
     skipCounts: skipCounts({ incomplete: 2, 'tail-too-old': 1, 'model-skip': 1, quota: 3 }),
   })
-  const out = text(__test.RecordsView({ rounds: [round], total: 1 }))
+  const out = text(__test.RecordsView({ rounds: [round], total: 1, skipLabels: hostSkipLabels }))
 
   assert.match(out, /普通未命中：/)
   assert.match(out, /楼尾不完整 2/)
@@ -298,7 +316,17 @@ test('普通未命中按 13 键中文计数：只显示真实发生的原因，�
   assert.equal(/读取失败 0/.test(out), false)
 
   // 全部为 0 时明确写「无」，而不是留一行空白。
-  assert.match(text(__test.RecordsView({ rounds: [roundRecord()], total: 1 })), /普通未命中：无/)
+  assert.match(text(__test.RecordsView({ rounds: [roundRecord()], total: 1, skipLabels: hostSkipLabels })), /普通未命中：无/)
+})
+
+test('未命中标签来自宿主：换一份标签客户端就跟着换，不在本地写死键表', async () => {
+  const { __test } = await loadClient()
+  const round = roundRecord({ skipCounts: skipCounts({ incomplete: 2 }) })
+  const custom = [{ key: 'incomplete', label: '宿主新文案' }]
+  const out = text(__test.RecordsView({ rounds: [round], total: 1, skipLabels: custom }))
+  assert.match(out, /普通未命中：宿主新文案 2/)
+  // 宿主标签表里没有的旧中文文案不再出现：客户端不再维护本地键表与文案。
+  assert.equal(out.includes('楼尾不完整'), false)
 })
 
 test('轮次头显示模式、时间、结果、实查数量；失败轮显示错误原因', async () => {

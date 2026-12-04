@@ -248,7 +248,7 @@ test('第一栋发送后关闭自动跟楼：后续候选都不发送，结果�
   assert.deepEqual(state.successes.map((item) => item.rootId), ['5101'])
 })
 
-test('第二栋发送前换号：outcome error 且不再发送，第一栋结果保留', async () => {
+test('第二栋发送前换号：outcome 仍是 chosen，error 保留供暂停，第一栋结果完整', async () => {
   let verifyCalls = 0
   const verifyAccount = async () => {
     verifyCalls += 1
@@ -258,11 +258,19 @@ test('第二栋发送前换号：outcome error 且不再发送，第一栋结果
   const run = await runOnce({ verifyAccount })
   const { result, state } = run
 
-  assert.equal(result.outcome, 'error')
+  // 契约 §6：有任一 sent ⇒ chosen。error 只用于 engine 判定暂停（pauseFromResult 读 error），
+  // 不能把已成功的轮次打成 error；逐栋 sends 与 successes 原样保留。
+  assert.equal(result.outcome, 'chosen')
   assert.equal(result.error.code, 'ACCOUNT_CHANGED')
+  assert.match(result.reason, /已跟楼/)
+  assert.match(result.reason, /登录账号与运行开始时不一致/)
+  assert.deepEqual(result.sends, [
+    { bvid: VIDEOS[0].bvid, rootId: '5101', status: 'sent', rpid: 'rpid-5101', at: NOW, error: null },
+  ])
   assert.equal(result.chosen.rootId, '5101')
   assert.equal(run.send.calls.length, 1)
   assert.deepEqual(state.successes.map((item) => item.rootId), ['5101'])
+  assert.deepEqual(state.pending, [])
 })
 
 test('运行中收紧额度：下一栋起不再发送，未发楼按剩余额度记入未选且只计数一次', async () => {

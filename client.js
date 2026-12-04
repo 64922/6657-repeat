@@ -101,27 +101,14 @@ window.__ModuleLoader__.load({
       unknown: '待确认',
       failed: '未发送',
     }
-    // 跟楼记录（契约 §9）：筛选、轮次模式、候选状态与 13 个普通未命中原因的页面文案。
-    // 顺序与 lib/records.mjs 的 SKIP_KEYS 一致；页面只翻译宿主算好的计数，不重复判定。
+    // 跟楼记录（契约 §9）：筛选、轮次模式与候选状态的页面文案。
+    // 13 个未命中原因的键与中文由宿主 /status.skipLabels 下发（lib/coverage.mjs 单一来源），
+    // 客户端不再维护键表；记录视图只按宿主标签翻译宿主算好的计数。
     const RECORD_FILTERS = [['all', '全部'], ['candidate', '候选'], ['sent', '已发送'], ['pending', '待确认']]
     const RECORD_MODE_TEXT = { auto: '自动检查', readonly: '只读试跑' }
     const RECORD_STATUS_TEXT = { candidate: '候选', sent: '已发送', pending: '待确认', failed: '失败', skipped: '跳过' }
-    const SKIP_TEXT = {
-      incomplete: '楼尾不完整',
-      'tail-too-old': '楼尾超出回看窗口',
-      'same-author': '同人连续回复',
-      'text-differs': '楼尾原文不同',
-      'common-reaction': '常见反应证据不足',
-      'account-participated': '专用账号已参与',
-      'already-attempted': '已发送或待确认',
-      mention: '提及了他人',
-      'model-skip': '模型跳过',
-      quota: '剩余额度不足',
-      'round-limit': '超出每轮上限',
-      'read-error': '读取失败',
-      'no-roots': '没有读到主楼',
-    }
-    const SKIP_KEYS = Object.keys(SKIP_TEXT)
+    /** /status.skipLabels 的进程内缓存：会话视图没有设置页轮询，挂载时取一次即可。 */
+    let hostSkipLabels = []
 
     const CSS = `
 [data-rp-page]{display:flex;flex-direction:column;gap:12px;max-width:720px;color:var(--dsw-alias-label-primary,inherit);}
@@ -345,7 +332,12 @@ window.__ModuleLoader__.load({
           try {
             const data = await jget('/status')
             if (!alive) return
-            if (data && data.ok) { setSt(data); setFails(0) } else setFails(n => n + 1)
+            if (data && data.ok) {
+              // 未命中标签随 /status 一起缓存，记录视图不用再单独请求一次。
+              if (Array.isArray(data.skipLabels)) hostSkipLabels = data.skipLabels
+              setSt(data)
+              setFails(0)
+            } else setFails(n => n + 1)
           } catch {
             if (alive) setFails(n => n + 1)
           }
@@ -1030,13 +1022,14 @@ window.__ModuleLoader__.load({
     function recordFilterLabel(filter) {
       return (RECORD_FILTERS.find(([key]) => key === filter) || RECORD_FILTERS[0])[1]
     }
-    /** 普通未命中按契约 §5 的 13 个键翻译成中文计数；只显示真实发生的原因。 */
-    function skipCountsText(counts) {
+    /** 普通未命中按宿主下发的 13 键标签翻译成中文计数；只显示真实发生的原因。 */
+    function skipCountsText(counts, labels) {
       const source = counts && typeof counts === 'object' ? counts : {}
-      return SKIP_KEYS
-        .map((key) => [key, Number(source[key]) || 0])
-        .filter(([, value]) => value > 0)
-        .map(([key, value]) => SKIP_TEXT[key] + ' ' + value)
+      const list = Array.isArray(labels) ? labels : []
+      return list
+        .map((item) => [item && item.key, Number(source[item && item.key]) || 0, item && item.label])
+        .filter(([key, value]) => key && value > 0)
+        .map(([, value, label]) => label + ' ' + value)
         .join(' · ')
     }
 
@@ -1062,7 +1055,7 @@ window.__ModuleLoader__.load({
     }
 
     /** 单轮：折叠头（模式/时间/结果/实查/原因/错误）+ 展开后的未命中计数、回执、按视频分组候选。 */
-    function RecordRound({ round, filter, expanded, onToggle }) {
+    function RecordRound({ round, filter, expanded, onToggle, skipLabels }) {
       const examined = round.examined || {}
       const groups = Array.isArray(round.groups) ? round.groups : []
       const groupRows = []
@@ -1096,7 +1089,7 @@ window.__ModuleLoader__.load({
         round.reason ? h('div', { 'data-rp-desc': '' }, round.reason) : null,
         round.error ? h('div', { 'data-rp-desc': '' }, errorText(round.error)) : null,
         expanded ? h('div', { 'data-rp-record-body': '' },
-          h('div', { 'data-rp-desc': '' }, '普通未命中：' + (skipCountsText(round.skipCounts) || '无')),
+          h('div', { 'data-rp-desc': '' }, '普通未命中：' + (skipCountsText(round.skipCounts, skipLabels) || '无')),
           sendsRows(round, 'record-' + round.id),
           notSelectedRows(round, 'record-' + round.id),
           groupRows.length > 0 ? groupRows : h('p', { 'data-rp-note': '' }, '本轮没有判读过的候选楼。')) : null)
@@ -1106,7 +1099,7 @@ window.__ModuleLoader__.load({
      * 记录视图（受控组件）：/records 已按新到旧返回，默认展开第一条。
      * expandedId 为 null 表示「跟随最新」；空串表示用户把全部轮次都收起了。
      */
-    function RecordsView({ rounds, total, filter = 'all', expandedId = null, onFilter = () => {}, onToggle = () => {} }) {
+    function RecordsView({ rounds, total, filter = 'all', expandedId = null, onFilter = () => {}, onToggle = () => {}, skipLabels }) {
       const list = Array.isArray(rounds) ? rounds : []
       if (list.length === 0) {
         return h('p', { 'data-rp-note': '' }, '还没有跟楼记录：先在「运行」页点一次只读试跑，或等一次自动检查完成后，这里会按轮次展示候选、跳过与发送结果。')
@@ -1127,11 +1120,12 @@ window.__ModuleLoader__.load({
           filter,
           expanded: round.id === expanded,
           onToggle,
+          skipLabels,
         })))
     }
 
     /** 记录数据的状态壳：加载中 / 读取失败 / 空记录都有可读文案。 */
-    function RecordsPanel({ state, filter, expandedId, onFilter, onToggle, onRetry }) {
+    function RecordsPanel({ state, filter, expandedId, onFilter, onToggle, onRetry, skipLabels }) {
       const current = state || {}
       if (current.error) {
         return h('div', { 'data-rp-item': '' },
@@ -1147,12 +1141,12 @@ window.__ModuleLoader__.load({
         expandedId,
         onFilter,
         onToggle,
+        skipLabels,
       })
     }
 
     /** 读 /records?limit=50；enabled=false 时等用户点开再拉（设置页内联不白耗一个请求）。 */
-    function useRecords(enabled) {
-      const [state, setState] = React.useState({ loading: false, error: '', data: null })
+    function useRecords(enabled) {      const [state, setState] = React.useState({ loading: false, error: '', data: null })
       const load = () => {
         setState((old) => ({ loading: true, error: '', data: old && old.data ? old.data : null }))
         jget('/records?limit=50')
@@ -1179,9 +1173,32 @@ window.__ModuleLoader__.load({
       return [state, load]
     }
 
+    /**
+     * 宿主下发的未命中标签（契约 §10）：设置页由 /status 轮询顺带缓存；
+     * 会话视图没有轮询，缓存为空时取一次 /status，失败就先按原始键展示，不阻塞记录加载。
+     */
+    function useSkipLabels(enabled = true) {
+      const [labels, setLabels] = React.useState(hostSkipLabels)
+      React.useEffect(() => {
+        if (!enabled || hostSkipLabels.length > 0) return
+        jget('/status')
+          .then((data) => {
+            if (data && data.ok === true && Array.isArray(data.skipLabels)) {
+              hostSkipLabels = data.skipLabels
+              setLabels(hostSkipLabels)
+            }
+          })
+          .catch(() => {
+            // 标签只是展示增强；读取失败时记录本身仍然可用。
+          })
+      }, [enabled])
+      return labels
+    }
+
     /** 会话视图「跟楼记录」页签：读同一份 /records 数据。 */
     function RecordsTab() {
       const [state, reload] = useRecords(true)
+      const skipLabels = useSkipLabels()
       const [filter, setFilter] = React.useState('all')
       const [expandedId, setExpandedId] = React.useState(null)
       return h('div', { 'data-rp-page': '' },
@@ -1191,6 +1208,7 @@ window.__ModuleLoader__.load({
           state,
           filter,
           expandedId,
+          skipLabels,
           onFilter: setFilter,
           onToggle: (id, active) => setExpandedId(active ? '' : id),
           onRetry: reload,
@@ -1200,6 +1218,7 @@ window.__ModuleLoader__.load({
     /** 运行页底部：展示工作区选择 + 内联记录入口（页签数量不变）。 */
     function RecordsSection({ st, patch }) {
       const cfg = st.config || {}
+      const skipLabels = Array.isArray(st.skipLabels) ? st.skipLabels : []
       const saved = typeof cfg.recordsWorkspace === 'string' ? cfg.recordsWorkspace : ''
       const [workspaces, setWorkspaces] = React.useState([])
       const [open, setOpen] = React.useState(false)
@@ -1243,6 +1262,7 @@ window.__ModuleLoader__.load({
           state,
           filter,
           expandedId,
+          skipLabels,
           onFilter: setFilter,
           onToggle: (id, active) => setExpandedId(active ? '' : id),
           onRetry: reload,

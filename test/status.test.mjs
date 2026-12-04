@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { ruleLines } from '../lib/config.mjs'
+import { SKIP_KEYS, SKIP_LABELS } from '../lib/coverage.mjs'
 import { createStatus } from '../lib/status.mjs'
 import { emptyState } from '../lib/state.mjs'
 
@@ -164,6 +165,14 @@ test('/status 覆盖 ARCH §6 的全部字段并给出实际额度', async () =>
   assert.equal(loginCalls.verifyCached, 1)
   assert.equal(loginCalls.status, 1)
   assert.equal(loginCalls.credentialsInfo, 1)
+})
+
+test('/status.skipLabels 覆盖 13 个未命中键，客户端只按宿主标签渲染', async () => {
+  const { status } = makeStatus()
+  const view = await status()
+  assert.equal(SKIP_KEYS.length, 13)
+  assert.deepEqual(view.skipLabels, SKIP_KEYS.map((key) => ({ key, label: SKIP_LABELS[key] })))
+  for (const item of view.skipLabels) assert.equal(typeof item.label === 'string' && item.label.length > 0, true)
 })
 
 test('诊断报告拿到与状态页相同的凭据/账号/模型快照，不重复请求模型', async () => {
