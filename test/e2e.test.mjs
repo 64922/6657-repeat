@@ -201,6 +201,9 @@ test('自动轮：恰好发送 1 次，视频/主楼/原句与状态记录正确
   assert.equal(saved.auto.lastCheckStartedAt, NOW)
   assert.equal(saved.auto.nextDueAt, NOW + 6 * HOUR)
   assert.equal(saved.results.lastAuto.outcome, 'chosen')
+  // 展示链路：落盘的结果视图也带拟跟顺序（客户端从 /status 直接读 picks）。
+  assert.equal(saved.results.lastAuto.picks.length, 1)
+  assert.equal(saved.results.lastAuto.picks[0].rootId, ROOT_ID)
 })
 
 test('发送前楼尾变化：放弃本轮，0 次发送、不写 pending', async (t) => {
@@ -419,6 +422,7 @@ test('平台等待（notBefore）：阻断定时与人工 auto，只读试跑仍
   const trial = await process.engine.start('readonly', { wait: true })
   assert.equal(trial.outcome, 'would')
   assert.equal(trial.chosen.rootId, ROOT_ID)
+  assert.equal(trial.picks.length, 1, '只读试跑的拟跟顺序要能直达客户端')
   assert.equal(world.sends.length, 0)
 
   // 等待结束（含边界）后自动检查恢复。

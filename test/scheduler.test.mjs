@@ -201,6 +201,11 @@ test('pauseFromResult：auth / verification 暂停，rate-limit 与 unknown 不�
     { kind: 'wrong-account', reason: '登录账号与绑定账号不一致', at: NOW },
   )
   assert.equal(paused({ kind: 'auth', code: 'ACCOUNT_CHANGED', message: '账号变了' }).kind, 'wrong-account')
+  // 宿主缺少凭据服务：恢复方式是换 profile/装服务，不是重新扫码，必须单独成一类暂停。
+  assert.deepEqual(
+    paused({ kind: 'auth', code: 'CREDENTIALS_UNAVAILABLE', message: 'DSH 缺少凭据服务，已暂停绑定与发送', at: NOW }),
+    { kind: 'credentials', reason: 'DSH 缺少凭据服务，已暂停绑定与发送', at: NOW },
+  )
   assert.deepEqual(
     paused({ kind: 'verification', code: -352, message: '需要人工验证', at: NOW }),
     { kind: 'verification', reason: '需要人工验证', at: NOW },
@@ -290,6 +295,7 @@ test('自动轮错误映射：auth→登录过期、错号→账号不一致、�
     // [错误, 期望 paused.kind, 期望 notBefore]
     [{ kind: 'auth', code: -101, message: '登录已过期，请重新扫码', at: NOW }, 'login-expired', null],
     [{ kind: 'auth', code: 'ACCOUNT_MISMATCH', message: '登录账号与绑定账号不一致', at: NOW }, 'wrong-account', null],
+    [{ kind: 'auth', code: 'CREDENTIALS_UNAVAILABLE', message: 'DSH 缺少凭据服务，已暂停绑定与发送', at: NOW }, 'credentials', null],
     [{ kind: 'verification', code: -352, message: '需要人工验证', at: NOW }, 'verification', null],
     [{ kind: 'rate-limit', code: -412, message: '请求被拦截', retryAfterMs: 90_000, at: NOW }, null, NOW + 90_000],
     [{ kind: 'rate-limit', code: -509, message: '请求过于频繁', at: NOW }, null, null],

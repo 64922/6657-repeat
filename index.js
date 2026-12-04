@@ -10,6 +10,7 @@ import Schema from '@deepseek-ai/schemastery'
 import { findCandidate } from './lib/candidate.mjs'
 import { modelSelectionError, normalizeSettings, validatePatch } from './lib/config.mjs'
 import { createEngine } from './lib/engine.mjs'
+import { createDiagnostics } from './lib/diagnostics.mjs'
 import { pluginHome, readJson, writeJsonAtomic } from './lib/home.mjs'
 import { createJudge } from './lib/judge.mjs'
 import { createLogin } from './lib/login.mjs'
@@ -95,6 +96,13 @@ export function apply(ctx, config = Config({})) {
   }
 
   const login = createLogin({ ctx, dir: home.dir, state, persist })
+
+  // 旧版明文凭证文件已停用（ADR 0005）：只在启动时上报一条可操作的诊断，不读取也不删除。
+  if (login.legacyFilePresent()) {
+    const line = '检测到旧版明文凭据文件，已停用，请删除后重新扫码'
+    diagnostics.push(line)
+    log('warn', line)
+  }
 
   /**
    * #7 待确认回执核实：由 engine.maintain 每 60 秒调用。没有绑定 UID 时无法判断
@@ -265,6 +273,14 @@ export function apply(ctx, config = Config({})) {
     return { ok: true, config: { ...after, revision: nextRevision }, revision: nextRevision }
   }
 
+  const diagnosticsService = createDiagnostics({
+    ctx,
+    version: VERSION,
+    home,
+    state,
+    env: process.env,
+  })
+
   const status = createStatus({
     ctx,
     getConfig,
@@ -275,8 +291,20 @@ export function apply(ctx, config = Config({})) {
     version: VERSION,
     settingsInfo,
     errors: diagnostics,
+    diagnostics: diagnosticsService,
     now: () => Date.now(),
   })
+
+  /** /diagnostics 与 /status 共用同一份报告口径；模型/设置/凭据都现取一次。 */
+  async function getDiagnostics() {
+    return diagnosticsService.report({
+      settings: await settingsInfo(),
+      model: await resolveModel(ctx),
+      account: login.status(),
+      credentials: await login.credentialsInfo(),
+      state,
+    })
+  }
 
   // ---- 工具 ----
   // DSH 的工具输出契约要求 output 同时声明 schema 与 render；缺 render 会让整个插件无法激活。
@@ -359,6 +387,7 @@ export function apply(ctx, config = Config({})) {
       startRun: (mode) => engine.start(mode),
       resume: () => engine.resume(),
       login: loginForRoutes,
+      getDiagnostics,
     })
     const install = (scope) => {
       const connection = scope.connection

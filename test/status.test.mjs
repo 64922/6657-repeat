@@ -8,6 +8,8 @@ const NOW = Date.parse('2026-12-03T12:00:00.000Z')
 const HOUR = 3600_000
 const HOME = { base: 'C:\\Users\\tester\\.dsh', dir: 'C:\\Users\\tester\\.dsh\\6657-repeat', source: 'auto' }
 const CONFIG = { autoEnabled: true, intervalHours: 6, dailyLimit: 3, lookbackHours: 72, dshHome: '' }
+const HOST = { dsh: '0.2.2-rc.5', node: 'v24.15.0', electron: null, platform: 'win32' }
+const CHECKS = [{ id: 'credentials', label: '凭据服务', ok: true, detail: '凭据服务可用' }]
 
 function fakeCtx() {
   return {
@@ -30,10 +32,13 @@ function makeStatus({
   ctx = fakeCtx(),
   home = HOME,
   now = () => NOW,
+  credentials = { service: 'ok', recordPresent: true, legacyFilePresent: false },
+  diagnosticsChecks,
 } = {}) {
-  const loginCalls = { verifyCached: 0, status: 0 }
+  const loginCalls = { verifyCached: 0, status: 0, credentialsInfo: 0 }
   const fakeLogin = login ?? {
     async verifyCached() { loginCalls.verifyCached += 1; return { ok: true, cached: true } },
+    async credentialsInfo() { loginCalls.credentialsInfo += 1; return credentials },
     status() {
       loginCalls.status += 1
       return {
@@ -41,6 +46,14 @@ function makeStatus({
         status: 'ok',
         checkedAt: NOW - HOUR,
       }
+    },
+  }
+  const reportCalls = []
+  const diagnostics = {
+    host: HOST,
+    async report(input) {
+      reportCalls.push(input)
+      return { text: '脱敏诊断文本', checks: diagnosticsChecks ?? CHECKS }
     },
   }
   const status = createStatus({
@@ -54,8 +67,9 @@ function makeStatus({
     settingsInfo: async () => settings,
     errors,
     now,
+    diagnostics,
   })
-  return { status, loginCalls, state }
+  return { status, loginCalls, state, reportCalls }
 }
 
 test('/status 覆盖 ARCH §6 的全部字段并给出实际额度', async () => {
@@ -132,8 +146,39 @@ test('/status 覆盖 ARCH §6 的全部字段并给出实际额度', async () =>
   assert.equal(view.results.lastTrial.outcome, 'would')
   assert.deepEqual(view.results.lastSuccess, state.results.lastSuccess)
   assert.deepEqual(view.errors, [])
+  // 凭据服务与诊断（契约 §10）：设置页据此显示服务状态与自检清单。
+  assert.deepEqual(view.credentials, { service: 'ok', recordPresent: true, legacyFilePresent: false })
+  assert.deepEqual(view.diagnostics, { host: HOST, checks: CHECKS })
   assert.equal(loginCalls.verifyCached, 1)
   assert.equal(loginCalls.status, 1)
+  assert.equal(loginCalls.credentialsInfo, 1)
+})
+
+test('诊断报告拿到与状态页相同的凭据/账号/模型快照，不重复请求模型', async () => {
+  const { status, reportCalls } = makeStatus()
+  await status()
+  assert.equal(reportCalls.length, 1)
+  assert.deepEqual(reportCalls[0].credentials, { service: 'ok', recordPresent: true, legacyFilePresent: false })
+  assert.deepEqual(reportCalls[0].account.bound, { uid: '10001', nickname: '专用号' })
+  assert.equal(reportCalls[0].model.provider, 'deepseek-account')
+  assert.deepEqual(reportCalls[0].settings, { writable: true })
+})
+
+test('凭据服务缺失与旧版明文文件：/status 如实上报，自检清单原样透出', async () => {
+  const checks = [{
+    id: 'credentials',
+    label: '凭据服务',
+    ok: false,
+    detail: '缺少凭据服务：已暂停绑定与发送；检测到旧版明文凭据文件，已停用，请删除后重新扫码',
+  }]
+  const { status, reportCalls } = makeStatus({
+    credentials: { service: 'missing', recordPresent: false, legacyFilePresent: true },
+    diagnosticsChecks: checks,
+  })
+  const view = await status()
+  assert.deepEqual(view.credentials, { service: 'missing', recordPresent: false, legacyFilePresent: true })
+  assert.deepEqual(view.diagnostics.checks, checks)
+  assert.equal(reportCalls[0].credentials.service, 'missing')
 })
 
 test('rules 随配置生成：改额度/间隔后文案同步，不需要设置页各写一份', async () => {

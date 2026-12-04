@@ -59,7 +59,7 @@ test('apply：没有 settings/configEditor 时仍加载，status 标记不可写
   assert.doesNotThrow(() => apply(ctx, Config({})))
   await new Promise((resolve) => setTimeout(resolve, 0))
   assert.equal(tools.length, 2)
-  assert.equal(registered.length, 6)
+  assert.equal(registered.length, 7)
 
   const statusRoute = registered.find((route) => route.path === '/api/6657-repeat/status')
   const view = await (await statusRoute.fetch(new Request(`${API}/status`))).json()
@@ -148,6 +148,7 @@ test('apply 装配：最小假 ctx 下注册工具/路由/自带设置页，状�
   assert.deepEqual(tools.map((tool) => tool.name).sort(), ['repeat_review_sample', 'repeat_run'])
   assert.deepEqual(registered.map((route) => route.path).sort(), [
     '/api/6657-repeat/config',
+    '/api/6657-repeat/diagnostics',
     '/api/6657-repeat/login/poll',
     '/api/6657-repeat/login/start',
     '/api/6657-repeat/resume',
@@ -276,6 +277,16 @@ test('apply 装配：登录轮询成功（同 UID）回调 engine.onLoginVerifie
   const registered = []
   const disposers = []
   let revision = 0
+  const credentials = {
+    record: undefined,
+    async readRecord() { return credentials.record },
+    async modifyRecord(key, change) {
+      const next = await change(credentials.record)
+      credentials.record = next
+      credentials.key = key
+      return next
+    },
+  }
   const settings = {
     describe: () => [{ ns: 'repeat-review', revision }],
     async update() { revision += 1 },
@@ -296,6 +307,7 @@ test('apply 装配：登录轮询成功（同 UID）回调 engine.onLoginVerifie
       if (name === 'settings') return settings
       if (name === 'configEditor') return configEditor
       if (name === 'connection') return connection
+      if (name === 'credentials') return credentials
       return undefined
     },
     inject(deps, callback) {
@@ -337,10 +349,108 @@ test('apply 装配：登录轮询成功（同 UID）回调 engine.onLoginVerifie
   assert.equal(saved.auto.notBefore, null)
   assert.equal(saved.login.boundUid, UID)
   assert.equal(saved.login.status, 'ok')
-  assert.ok(existsSync(join(stateDir, 'credential.json')), '没有 credentials 服务时回退写凭证文件')
+  assert.equal(credentials.key, 'dsh-6657-repeat/bilibili')
+  assert.equal(credentials.record.kind, 'grant')
+  assert.equal(credentials.record.payload.sessdata, 'SESS-LOGIN')
+  assert.equal(existsSync(join(stateDir, 'credential.json')), false, '凭证只进凭据服务，不写明文文件')
 
   const statusRoute = registered.find((route) => route.path === '/api/6657-repeat/status')
   const view = await (await statusRoute.fetch(new Request(`${API}/status`))).json()
   assert.deepEqual(view.account.bound, { uid: UID, nickname: NICK })
   assert.equal(view.account.status, 'ok')
+  assert.deepEqual(view.credentials, { service: 'ok', recordPresent: true, legacyFilePresent: false })
+
+  // 脱敏诊断走真实装配：能复制文本与自检，且不包含刚保存的 SESSDATA。
+  const diagnosticsRoute = registered.find((route) => route.path === '/api/6657-repeat/diagnostics')
+  const report = await (await diagnosticsRoute.fetch(new Request(`${API}/diagnostics`))).json()
+  assert.equal(report.ok, true)
+  assert.match(report.text, /插件版本：0\.2\.0/)
+  assert.match(report.text, new RegExp(`UID ${UID.slice(0, 3)}\\*\\*\\*${UID.slice(-3)}`))
+  assert.deepEqual(report.checks.map((check) => check.id), ['credentials', 'settings', 'state-dir', 'llm', 'account', 'node'])
+  assert.equal(JSON.stringify(report).includes('SESS-LOGIN'), false, '诊断不能带出凭证值')
+  assert.equal(JSON.stringify(report).includes('JCT-LOGIN'), false, '诊断不能带出 csrf 值')
+})
+
+test('apply：没有凭据服务时拒绝扫码绑定，自动轮暂停为 credentials 且全程不联网', async (t) => {
+  const homeRoot = mkdtempSync(join(tmpdir(), 'repeat-no-credentials-'))
+  const stateFile = join(homeRoot, '6657-repeat', 'state.json')
+  const readState = () => {
+    try {
+      return JSON.parse(readFileSync(stateFile, 'utf8'))
+    } catch {
+      return null
+    }
+  }
+  const registered = []
+  const disposers = []
+  const connection = {
+    fetch: {
+      register(route) {
+        registered.push(route)
+        return async () => {}
+      },
+    },
+  }
+  const ctx = {
+    get(name) {
+      if (name === 'dshHomePath') return () => homeRoot
+      if (name === 'connection') return connection
+      return undefined
+    },
+    inject(deps, callback) {
+      for (const dep of deps) {
+        if (dep === 'connection') callback({ connection, effect: (fn) => { disposers.push(fn()) } })
+      }
+    },
+    effect: (fn) => { disposers.push(fn()) },
+    interval: () => () => {},
+    tools: { register: () => {} },
+    logger: { info() {}, warn() {} },
+    fiber: {},
+  }
+
+  const offline = []
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    offline.push(String(url))
+    throw new Error('测试不该联网')
+  }
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    for (const dispose of disposers) {
+      try {
+        const cleanup = typeof dispose === 'function' ? dispose() : null
+        if (cleanup && typeof cleanup.then === 'function') cleanup.catch(() => {})
+      } catch {
+        // 已移除的路由在清理时可能重复 dispose。
+      }
+    }
+    rmSync(homeRoot, { recursive: true, force: true })
+  })
+
+  apply(ctx, Config({ autoEnabled: true, dshHome: homeRoot }))
+
+  const startRoute = registered.find((route) => route.path === '/api/6657-repeat/login/start')
+  const started = await (await startRoute.fetch(new Request(`${API}/login/start`, { method: 'POST' }))).json()
+  assert.deepEqual(started, {
+    ok: false,
+    error: 'DSH 缺少凭据服务，无法保存登录凭证；请在带凭据服务的桌面 profile 中使用',
+  })
+
+  // 启动 tick 到期即跑一轮：账号核验先失败，不访问网络、不发送，然后按 credentials 暂停。
+  await until(() => readState()?.auto?.paused?.kind === 'credentials', '凭据暂停')
+  const saved = readState()
+  assert.match(saved.auto.paused.reason, /缺少凭据服务/)
+  assert.equal(saved.results.lastAuto.outcome, 'error')
+  assert.equal(saved.results.lastAuto.send, null, '没有发送任何内容')
+
+  const runRoute = registered.find((route) => route.path === '/api/6657-repeat/run')
+  const denied = await (await runRoute.fetch(new Request(`${API}/run`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ mode: 'auto' }),
+  }))).json()
+  assert.equal(denied.ok, false)
+  assert.match(denied.error, /缺少凭据服务/)
+  assert.deepEqual(offline, [], '缺少凭据服务时不得发起任何网络请求')
 })

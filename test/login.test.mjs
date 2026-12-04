@@ -3,7 +3,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createLogin } from '../lib/login.mjs'
@@ -53,7 +53,7 @@ test('默认 qrSvg 用 qrcode 生成可显示的 SVG（依赖可用性冒烟）'
   try {
     const { fetchImpl } = makeFetch()
     const login = createLogin({
-      ctx: { get: () => undefined },
+      ctx: { get: (name) => (name === 'credentials' ? makeCredentials() : undefined) },
       fetchImpl,
       now: () => NOW,
       dir,
@@ -64,6 +64,93 @@ test('默认 qrSvg 用 qrcode 生成可显示的 SVG（依赖可用性冒烟）'
     const started = await login.start()
     assert.match(started.svg, /^<svg/)
     assert.match(started.svg, /width="240"/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('缺少凭据服务：start 直接报错且不访问网络', async () => {
+  const { fetchImpl, calls } = makeFetch()
+  const { login } = makeLogin({ fetchImpl, credentials: null })
+  await assert.rejects(() => login.start(), (error) => {
+    assert.equal(error.message, 'DSH 缺少凭据服务，无法保存登录凭证；请在带凭据服务的桌面 profile 中使用')
+    return true
+  })
+  assert.equal(calls.length, 0)
+})
+
+test('缺少凭据服务：poll 不联网、返回明确错误，不保存任何凭证', async () => {
+  const { fetchImpl, calls } = makeFetch()
+  const { login, state } = makeLogin({ fetchImpl, credentials: null })
+  const result = await login.poll('KEY')
+  assert.equal(result.state, 'error')
+  assert.match(result.error, /缺少凭据服务/)
+  assert.equal(calls.length, 0)
+  assert.equal(state.login.boundUid, null)
+  assert.equal(JSON.stringify(result).includes(SECRET), false)
+})
+
+test('缺少凭据服务：账号核验返回 CREDENTIALS_UNAVAILABLE（engine 据此暂停发送）', async () => {
+  const { fetchImpl, calls } = makeFetch()
+  const state = emptyState()
+  state.login = { boundUid: UID, nickname: NICK, lastVerifiedAt: NOW - 1000, status: 'ok' }
+  const before = structuredClone(state)
+  const { login } = makeLogin({ fetchImpl, state, credentials: null })
+
+  const result = await login.verify()
+  assert.deepEqual(result, {
+    ok: false,
+    error: {
+      kind: 'auth',
+      code: 'CREDENTIALS_UNAVAILABLE',
+      message: 'DSH 缺少凭据服务，已暂停绑定与发送',
+      at: NOW,
+    },
+  })
+  assert.equal(calls.length, 0)
+  // 不是“登录过期”：不改写绑定状态，避免恢复条件被误判。
+  assert.deepEqual(state, before)
+
+  // /status 走的缓存核验同样先看服务，不读状态里的旧结果。
+  const cached = await login.verifyCached()
+  assert.equal(cached.error.code, 'CREDENTIALS_UNAVAILABLE')
+  assert.equal(calls.length, 0)
+})
+
+test('旧版 credential.json 存在时不被读取：只上报 legacyFilePresent，也不删除用户文件', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'repeat-login-'))
+  const file = join(dir, 'credential.json')
+  writeFileSync(file, JSON.stringify({
+    sessdata: SECRET,
+    biliJct: BILI_JCT,
+    buvid3: 'BUVID-SECRET',
+    dedeUserId: UID,
+    savedAt: NOW,
+  }), 'utf8')
+  try {
+    const { fetchImpl, calls } = makeFetch()
+    const login = createLogin({
+      ctx: { get: () => undefined },
+      fetchImpl,
+      now: () => NOW,
+      dir,
+      state: emptyState(),
+      persist: async () => {},
+      qrSvg: async () => '<svg/>',
+    })
+    assert.equal(await login.cookieHeader(), '')
+    assert.equal(await login.csrf(), '')
+    assert.deepEqual(await login.credentialsInfo(), {
+      service: 'missing',
+      recordPresent: false,
+      legacyFilePresent: true,
+    })
+    assert.equal(login.legacyFilePresent(), true)
+    const result = await login.verify()
+    assert.equal(result.error.code, 'CREDENTIALS_UNAVAILABLE')
+    assert.equal(calls.length, 0)
+    assert.equal(JSON.stringify(result).includes(SECRET), false)
+    assert.ok(existsSync(file), '插件不自动删除用户文件')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -164,35 +251,25 @@ test('已绑定账号与扫码账号不一致时拒绝保存，绑定保持不�
   assert.equal(JSON.stringify(result).includes(SECRET), false)
 })
 
-test('没有 credentials 服务时回退到 <dir>/credential.json 原子写，cookieHeader 拼装完整', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'repeat-login-'))
-  try {
-    const { fetchImpl } = makeFetch({
-      poll: jsonResponse({ code: 0, data: { code: 0 } }, { setCookies: biliHeaders }),
-    })
-    const login = createLogin({
-      ctx: { get: () => undefined },
-      fetchImpl,
-      now: () => NOW,
-      dir,
-      state: emptyState(),
-      persist: async () => {},
-      qrSvg: async () => '<svg/>',
-    })
-    const result = await login.poll('KEY')
-    assert.equal(result.state, 'ok')
-    const file = join(dir, 'credential.json')
-    assert.ok(existsSync(file))
-    const saved = JSON.parse(readFileSync(file, 'utf8'))
-    assert.equal(saved.sessdata, SECRET)
-    assert.equal(saved.dedeUserId, UID)
-    assert.deepEqual(saved.savedAt, NOW)
+test('凭据服务可用时 credentialsInfo 报告服务与记录状态，不再产生明文文件', async () => {
+  const credentials = makeCredentials({
+    record: { kind: 'grant', payload: { sessdata: SECRET, biliJct: BILI_JCT, dedeUserId: UID } },
+  })
+  const { login, dir } = makeLogin({ fetchImpl: makeFetch().fetchImpl, credentials })
+  assert.deepEqual(await login.credentialsInfo(), {
+    service: 'ok',
+    recordPresent: true,
+    legacyFilePresent: false,
+  })
+  assert.equal(existsSync(join(dir, 'credential.json')), false)
 
-    const cookie = await login.cookieHeader()
-    assert.equal(cookie, `SESSDATA=${SECRET}; bili_jct=${BILI_JCT}; buvid3=BUVID-SECRET; DedeUserID=${UID}`)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  const empty = makeCredentials()
+  const { login: anonymous } = makeLogin({ fetchImpl: makeFetch().fetchImpl, credentials: empty })
+  assert.deepEqual(await anonymous.credentialsInfo(), {
+    service: 'ok',
+    recordPresent: false,
+    legacyFilePresent: false,
+  })
 })
 
 test('poll 超时：返回 error 文案，不泄露凭证', async () => {

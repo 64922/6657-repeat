@@ -133,7 +133,7 @@ test('/config 首次开启：只写计划时间，不立即检查；改间隔重
   assert.equal(state.results.lastAuto, null)
 })
 
-test('index 装配：没有开启时间的历史状态在启动 tick 立即补跑；无凭证时暂停登录过期', async (t) => {
+test('index 装配：没有开启时间的历史状态在启动 tick 立即补跑；无凭据服务时暂停凭据并停止后续轮次', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'repeat-tick-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const timers = []
@@ -152,6 +152,7 @@ test('index 装配：没有开启时间的历史状态在启动 tick 立即补�
 
   // 历史状态没有 enabledAt（v1 之前）⇒ 启动那次 tick 立即到期；这是唯一保留
   // 「立即检查」的退路，新建/首次开启的状态走 enabledAt + 间隔。
+  // 假 ctx 没有凭据服务，verifyAccount 直接报 CREDENTIALS_UNAVAILABLE，不联网。
   apply(ctx, Config({ autoEnabled: true, dshHome: root }))
   assert.deepEqual(timers.map((timer) => timer.ms), [60_000])
 
@@ -166,7 +167,8 @@ test('index 装配：没有开启时间的历史状态在启动 tick 立即补�
   await until(() => readState()?.auto?.lastOutcome != null, '启动 tick 自动检查')
   const saved = readState()
   assert.equal(saved.auto.lastOutcome, 'error')
-  assert.equal(saved.auto.paused.kind, 'login-expired')
+  assert.equal(saved.auto.paused.kind, 'credentials')
+  assert.match(saved.auto.paused.reason, /缺少凭据服务/)
   assert.ok(Math.abs(Date.now() - saved.auto.lastCheckStartedAt) < 10_000)
   assert.equal(saved.results.lastAuto.mode, 'auto')
 

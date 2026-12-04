@@ -16,12 +16,20 @@ function makeDeps(overrides = {}) {
     resume: 0,
     loginStart: 0,
     loginPoll: [],
+    getDiagnostics: 0,
   }
   const deps = {
     getStatus: async () => { calls.getStatus += 1; return { ok: true, now: 1, marker: 'status' } },
     saveConfig: async (body) => { calls.saveConfig.push(body); return { ok: true, config: { intervalHours: 12 }, revision: 3 } },
     startRun: async (mode) => { calls.startRun.push(mode); return { started: true, mode } },
     resume: async () => { calls.resume += 1; return { ok: true } },
+    getDiagnostics: async () => {
+      calls.getDiagnostics += 1
+      return {
+        text: '自动跟楼脱敏诊断\n插件版本：0.2.0',
+        checks: [{ id: 'credentials', label: '凭据服务', ok: true, detail: '凭据服务可用' }],
+      }
+    },
     login: {
       async start() { calls.loginStart += 1; return { key: 'KEY', svg: '<svg/>', url: 'https://example.invalid', expiresAt: 123 } },
       async poll(key) { calls.loginPoll.push(key); return { state: 'waiting' } },
@@ -52,7 +60,7 @@ async function request(routes, path, { method = 'GET', body } = {}) {
 test('路由表形状：全部在 /api/6657-repeat 下，buffered，方法受限', () => {
   const { routes } = makeDeps()
   assert.ok(Array.isArray(routes))
-  assert.equal(routes.length, 6)
+  assert.equal(routes.length, 7)
   const expected = [
     ['/api/6657-repeat/status', ['GET']],
     ['/api/6657-repeat/config', ['POST']],
@@ -60,6 +68,7 @@ test('路由表形状：全部在 /api/6657-repeat 下，buffered，方法受限
     ['/api/6657-repeat/resume', ['POST']],
     ['/api/6657-repeat/login/start', ['POST']],
     ['/api/6657-repeat/login/poll', ['GET']],
+    ['/api/6657-repeat/diagnostics', ['GET']],
   ]
   for (const [path, methods] of expected) {
     const route = routes.find((item) => item.path === path)
@@ -192,6 +201,22 @@ test('GET /login/poll 缺 key 返回 400；有 key 透传状态（含 mismatch �
   const mismatch = await request(mismatchRoutes, '/api/6657-repeat/login/poll?key=KEY')
   assert.equal(mismatch.response.status, 200)
   assert.deepEqual(mismatch.body, { ok: true, state: 'mismatch', error: '当前扫码账号与已绑定账号不一致' })
+})
+
+test('GET /diagnostics 返回脱敏文本与自检清单；内部异常折成业务错误', async () => {
+  const { routes, calls } = makeDeps()
+  const { response, body } = await request(routes, '/api/6657-repeat/diagnostics')
+  assert.equal(response.status, 200)
+  assert.equal(body.ok, true)
+  assert.match(body.text, /脱敏诊断/)
+  assert.deepEqual(body.checks, [{ id: 'credentials', label: '凭据服务', ok: true, detail: '凭据服务可用' }])
+  assert.equal(calls.getDiagnostics, 1)
+
+  const { routes: broken } = makeDeps({ getDiagnostics: async () => { throw new Error('诊断读取失败') } })
+  const failed = await request(broken, '/api/6657-repeat/diagnostics')
+  assert.equal(failed.response.status, 200)
+  assert.equal(failed.body.ok, false)
+  assert.match(failed.body.error, /诊断读取失败/)
 })
 
 test('login/start 抛错折成业务错误；未知路径 404', async () => {

@@ -444,7 +444,9 @@ test('回执 failed：释放名额并记 released，outcome none 且 reason 带�
 
   assert.equal(run.result.outcome, 'none')
   assert.deepEqual(run.result.send, { status: 'failed', error: sendError })
-  assert.equal(run.result.chosen, null)
+  // 契约 §4：chosen = picks[0]，发送失败也不改「本轮选中哪栋」。
+  assert.equal(run.result.chosen.rootId, '5001')
+  assert.equal(run.result.evaluated.find((item) => item.rootId === '5001').status, 'failed')
   assert.match(run.result.reason, /-509/)
   assert.deepEqual(run.events, ['persist', 'send', 'persist'])
   assert.equal(state.pending.length, 0)
