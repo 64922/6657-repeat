@@ -376,17 +376,52 @@ test('运行页底部：工作区下拉（留空=不注册标签）+「查看跟
   assert.equal(select.length, 1)
   assert.equal(select[0].props.value, '')
 
+  // 下拉之外还能手填绝对路径：/workspaces 取不到时（列表为空）这条路径仍然可用。
+  const manual = find(tree, (node) => node.props && node.props['aria-label'] === '跟楼记录工作区绝对路径')
+  assert.equal(manual.length, 1)
+  assert.match(String(manual[0].props.placeholder), /手填/)
+  assert.equal(manual[0].props.type, 'text')
+  assert.equal(manual[0].props.value, '')
+
   const saved = statusSt({ config: { ...statusSt().config, recordsWorkspace: 'D:\\6657-ws' } })
   const savedTree = __test.RunTab({ st: saved, patch: () => {}, optim: {}, msg: null, refresh: () => {} })
   const savedSelect = find(savedTree, (node) => node.props && node.props['aria-label'] === '跟楼记录展示工作区')[0]
   assert.equal(savedSelect.props.value, 'D:\\6657-ws')
   const options = find(savedSelect, (node) => node.type === 'option').map((node) => node.props.value)
   assert.deepEqual(options.slice(0, 2), ['', 'D:\\6657-ws'], '空选项 + 当前保存路径都保留')
+  const savedManual = find(savedTree, (node) => node.props && node.props['aria-label'] === '跟楼记录工作区绝对路径')[0]
+  assert.equal(savedManual.props.value, 'D:\\6657-ws', '手填框同步显示当前保存的路径')
 
   // 四个页签没被记录视图挤掉。
   assert.deepEqual(__test.TAB_ITEMS, [
     ['run', '运行'], ['search', '检索与判读'], ['quota', '跟楼与额度'], ['account', '账号与诊断'],
   ])
+})
+
+test('手填工作区绝对路径：失焦/回车提交 recordsWorkspace，留空表示不注册标签', async () => {
+  const { __test } = await loadClient()
+  const calls = []
+  const tree = __test.RunTab({
+    st: statusSt(),
+    patch: (body, what, tab) => calls.push({ body, what, tab }),
+    optim: {},
+    msg: null,
+    refresh: () => {},
+  })
+  const input = find(tree, (node) => node.props && node.props['aria-label'] === '跟楼记录工作区绝对路径')[0]
+
+  // 失焦即保存；路径首尾空白去掉，交给宿主 POST /config 校验（相对路径）由宿主返回错误。
+  input.props.onBlur({ target: { value: '  D:\\manual-ws  ' } })
+  assert.deepEqual(calls[0], { body: { recordsWorkspace: 'D:\\manual-ws' }, what: '跟楼记录工作区', tab: 'run' })
+
+  let prevented = 0
+  input.props.onKeyDown({ key: 'Enter', preventDefault: () => { prevented += 1 }, target: { value: 'E:\\other-ws' } })
+  assert.equal(prevented, 1)
+  assert.deepEqual(calls[1], { body: { recordsWorkspace: 'E:\\other-ws' }, what: '跟楼记录工作区', tab: 'run' })
+
+  // 清空手填框 = 不注册标签；空串是宿主接受的合法值。
+  input.props.onBlur({ target: { value: '' } })
+  assert.deepEqual(calls[2], { body: { recordsWorkspace: '' }, what: '跟楼记录工作区', tab: 'run' })
 })
 
 /**

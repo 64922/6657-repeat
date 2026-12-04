@@ -1193,7 +1193,7 @@ window.__ModuleLoader__.load({
         }))
     }
 
-    /** 运行页底部：展示工作区选择 + 内联记录入口（页签数量不变）。 */
+    /** 运行页底部：展示工作区选择/手填 + 内联记录入口（页签数量不变）。 */
     function RecordsSection({ st, patch }) {
       const cfg = st.config || {}
       const skipLabels = Array.isArray(st.skipLabels) ? st.skipLabels : []
@@ -1202,6 +1202,8 @@ window.__ModuleLoader__.load({
       const [open, setOpen] = React.useState(false)
       const [filter, setFilter] = React.useState('all')
       const [expandedId, setExpandedId] = React.useState(null)
+      // 手填路径的本地草稿；宿主配置变化（下拉选择或别处保存）后回到已保存值。
+      const [manual, setManual] = React.useState(saved)
       const [state, reload] = useRecords(open)
       React.useEffect(() => {
         jget('/workspaces')
@@ -1212,6 +1214,7 @@ window.__ModuleLoader__.load({
             // 取不到工作区列表时仍可留空/保留手填路径，记录本身照常能看。
           })
       }, [])
+      React.useEffect(() => setManual(saved), [saved])
       const options = workspaces.slice()
       // 保存的路径可能来自手填或别的机器：下拉里补一项，避免 select 显示成别的值。
       if (saved && !options.some((item) => item.path === saved)) options.unshift({ path: saved, name: saved })
@@ -1219,11 +1222,20 @@ window.__ModuleLoader__.load({
         // 保存成功后 patch 内部会 bumpScope：隐藏探针立刻按新工作区重查，不等 15 秒轮询。
         patch({ recordsWorkspace: event.target.value }, '跟楼记录工作区', 'run')
       }
+      /**
+       * 手填路径与下拉是同一个设置项：都走 POST /config 的 recordsWorkspace，
+       * 绝对路径/空串由宿主校验，客户端只提交并显示错误文本（/workspaces 取不到时仍可用）。
+       */
+      const commitManual = (event) => {
+        const target = event && event.target
+        const value = target && typeof target.value === 'string' ? target.value : manual
+        patch({ recordsWorkspace: value.trim() }, '跟楼记录工作区', 'run')
+      }
       const toggleOpen = () => setOpen((value) => !value)
       return h(Section, { title: '跟楼记录' },
         h(Row, {
           label: '展示工作区',
-          desc: '选一个工作区后，该工作区会话顶部会出现「跟楼记录」标签；留空则不注册会话标签，仍可在这里查看全部历史。',
+          desc: '选一个工作区或手填它的绝对路径后，该工作区会话顶部会出现「跟楼记录」标签；留空则不注册会话标签，仍可在这里查看全部历史。',
         },
           h('div', { 'data-rp-inline': '' },
             h('select', {
@@ -1235,6 +1247,22 @@ window.__ModuleLoader__.load({
             },
               h('option', { value: '' }, '不注册会话标签（仅设置页查看）'),
               options.map((item) => h('option', { key: 'workspace-' + item.path, value: item.path }, item.name || item.path))),
+            h('input', {
+              type: 'text',
+              'data-rp-input': '',
+              'data-wide': '',
+              'aria-label': '跟楼记录工作区绝对路径',
+              placeholder: '或手填绝对路径，留空 = 不注册标签',
+              value: manual,
+              onChange: (event) => setManual(event.target.value),
+              onBlur: commitManual,
+              onKeyDown: (event) => {
+                if (event.key !== 'Enter') return
+                event.preventDefault?.()
+                commitManual(event)
+              },
+            }),
+            h(Button, { onClick: commitManual }, '保存路径'),
             h(Button, { onClick: toggleOpen }, open ? '收起跟楼记录' : '查看跟楼记录'))),
         open ? h(RecordsPanel, {
           state,
