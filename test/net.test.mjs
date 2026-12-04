@@ -99,6 +99,16 @@ test('hotRoots 返回原始热评对象与评论总数', async () => {
   assert.equal(query.get('ps'), '20')
 })
 
+test('hotRoots 按 pn 读取后续页，仍返回原始热评与评论总数', async () => {
+  const page2 = [rootComment(21), rootComment(22)]
+  const { client, fetchImpl } = makeClient([
+    ({ url }) => (url.includes('/x/v2/reply?') ? jsonResponse(mainRepliesBody(page2, { count: 42, num: 2 })) : null),
+  ])
+  const res = await client.hotRoots({ aid: AID, pn: 2 })
+  assert.deepEqual(res, { ok: true, roots: page2, total: 42 })
+  assert.equal(queryOf(fetchImpl.calls[0]).get('pn'), '2')
+})
+
 test('threadReplies 按 page.count 决定停止，不额外请求空页', async () => {
   const root = rootComment(1)
   const pages = {

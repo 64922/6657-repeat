@@ -73,6 +73,15 @@ window.__ModuleLoader__.load({
       dailyLimit: { label: '滚动 24 小时额度', unit: '栋' },
       lookbackHours: { label: '回看窗口', unit: '小时' },
     }
+    // 每视频热门主楼读取目标：契约 §2 只允许这三档。
+    const ROOT_TARGETS = [10, 20, 40]
+    // 每视频覆盖状态（契约 §5）→ 页面文案；ok 不加字，避免每行都拖一个“正常”。
+    const COVERAGE_STATUS_TEXT = {
+      short: '实读不足',
+      error: '读取失败',
+      incomplete: '楼尾不完整',
+      empty: '没有可见热评',
+    }
 
     const CSS = `
 [data-rp-page]{display:flex;flex-direction:column;gap:12px;max-width:720px;color:var(--dsw-alias-label-primary,inherit);}
@@ -390,12 +399,27 @@ window.__ModuleLoader__.load({
         h(ResultsSection, { st }))
     }
 
-    // ===== 检索与判读页：模型、回看窗口与规则摘要 =====
+    // ===== 检索与判读页：读取范围、模型、回看窗口与规则摘要 =====
     function SearchTab({ st, patch, msg }) {
       const cfg = st.config || {}
       const form = useNumberForm(cfg, ['lookbackHours'], 'search', patch)
+      const rootsTarget = ROOT_TARGETS.includes(Number(cfg.rootsTarget)) ? Number(cfg.rootsTarget) : 20
       return h(React.Fragment, null,
         h(ModelSection, { st }),
+        h(Section, { title: '每视频读取范围' },
+          h(Row, {
+            label: '每视频热门主楼读取目标',
+            desc: '每轮最多检查 20 个精确匹配「玩机器」标签的视频。目标越高读得越全也越慢；40 档会读第二页热门主楼。',
+          },
+            h('div', { 'data-rp-inline': '' },
+              ROOT_TARGETS.map(value => h(Button, {
+                key: 'roots-target-' + value,
+                primary: rootsTarget === value,
+                'aria-pressed': rootsTarget === value,
+                onClick: () => patch({ rootsTarget: value }, '每视频主楼读取目标', 'search'),
+              }, String(value))))),
+          h('p', { 'data-rp-note': '' },
+            '当前每视频读 ' + rootsTarget + ' 栋；实读不足、读取失败、楼尾不完整与没有可见热评会逐视频标在最近结果里。')),
         h(Section, { title: '回看窗口' },
           h(Row, {
             label: '只看最近多久的楼尾',
@@ -404,8 +428,8 @@ window.__ModuleLoader__.load({
             h('div', { 'data-rp-inline': '' },
               h(NumberField, { form, fieldKey: 'lookbackHours' }),
               h(Button, { primary: true, onClick: form.saveAll }, '保存'))),
-          form.error ? h('p', { 'data-rp-msg': '', 'data-tone': 'warn' }, form.error) : null,
-          h(Msg, { msg })),
+          form.error ? h('p', { 'data-rp-msg': '', 'data-tone': 'warn' }, form.error) : null),
+        h(Msg, { msg }),
         h(RulesSection, { st }))
     }
 
@@ -682,10 +706,15 @@ window.__ModuleLoader__.load({
 
     /** 实查数量一行：自动检查与只读试跑共用同一口径。 */
     const examinedText = (e) => '实查：视频 ' + (e.videos || 0) + ' · 主楼 ' + (e.roots || 0) + ' · 楼尾 ' + (e.threads || 0) + ' · 候选 ' + (e.candidates || 0)
-    /** 每视频覆盖（ADR 0001）：最多展示前 5 个，其余给总数，避免长列表撑爆设置页。 */
+    /** 每视频覆盖（ADR 0001）：目标/实读 + 状态；最多展示前 5 个，其余给总数，避免长列表撑爆设置页。 */
     function coverageText(list) {
       const rows = Array.isArray(list) ? list : []
-      const shown = rows.slice(0, 5).map(item => (item.bvid || '') + ' ' + (item.read || 0) + '/' + (item.target || 0))
+      const lineOf = (item) => {
+        const statusText = COVERAGE_STATUS_TEXT[item.status]
+        return (item.bvid || '') + ' ' + (item.read || 0) + '/' + (item.target || 0)
+          + (statusText ? ' ' + statusText : '')
+      }
+      const shown = rows.slice(0, 5).map(lineOf)
       return rows.length ? '覆盖：' + shown.join(' · ') + (rows.length > 5 ? ' 等 ' + rows.length + ' 个' : '') : ''
     }
     /** 错误详情：原始 code、message 与发生时间；自动与试跑展示同一份。 */
