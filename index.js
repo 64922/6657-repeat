@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import Schema from '@deepseek-ai/schemastery'
 import { findCandidate } from './lib/candidate.mjs'
-import { normalizeSettings, validatePatch } from './lib/config.mjs'
+import { modelSelectionError, normalizeSettings, validatePatch } from './lib/config.mjs'
 import { createEngine } from './lib/engine.mjs'
 import { pluginHome, readJson, writeJsonAtomic } from './lib/home.mjs'
 import { createJudge } from './lib/judge.mjs'
@@ -50,7 +50,19 @@ export const Config = Schema.object({
   lookbackHours: positiveSetting(72, '楼尾回看窗口（小时）'),
   dshHome: Schema.string().default('').description('DSH 数据目录（空 = 自动检测；非空必须是绝对路径）')
     .extra('volatile', true),
-}).description('自动跟楼规则，每轮最多跟 1 栋。')
+  // 公开版新增字段（契约 §2）。schema 只声明默认值与类型，范围由 lib/config.mjs 保证：
+  // 这里写 .max() 之类会让旧版本手改的 YAML 直接拒绝激活整个插件。
+  roundLimit: Schema.natural().min(1).default(1).description('每轮最多跟楼栋数（1-3）')
+    .extra('volatile', true),
+  rootsTarget: Schema.natural().min(1).default(20).description('每视频热门主楼读取目标（10/20/40）')
+    .extra('volatile', true),
+  judgeModelMode: Schema.string().default('follow').description('判读模型：follow 跟随 DSH，fixed 固定')
+    .extra('volatile', true),
+  judgeProvider: Schema.string().default('').description('固定判读模型的提供方').extra('volatile', true),
+  judgeModel: Schema.string().default('').description('固定判读模型的模型 id').extra('volatile', true),
+  recordsWorkspace: Schema.string().default('').description('展示跟楼记录的工作区绝对路径（空 = 不注册视图）')
+    .extra('volatile', true),
+}).description('自动跟楼规则：默认每轮最多跟 1 栋。')
 
 export function apply(ctx, config = Config({})) {
   const log = (level, message) => {
@@ -208,6 +220,9 @@ export function apply(ctx, config = Config({})) {
     const checked = validatePatch(body)
     if (!checked.ok) return checked
     const patch = checked.patch
+    // 跨字段校验要用「保存后的完整配置」判断，单看 patch 会漏掉只改其中一个字段的情况。
+    const modelError = modelSelectionError({ ...getConfig(), ...patch })
+    if (modelError) return { ok: false, error: modelError }
 
     let revision = null
     try {

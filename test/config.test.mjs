@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
   DEFAULTS,
+  modelSelectionError,
   normalizeSettings,
   ruleLines,
   validatePatch,
@@ -14,13 +15,19 @@ import { pluginHome } from '../lib/home.mjs'
 /** schemastery 的 volatile 字段是引用：配置读值必须同时兼容 .get() 和普通值。 */
 const ref = (value) => ({ get: () => value })
 
-test('默认值与 ARCH §2 一致', () => {
+test('默认值与 ARCH §2、公开版契约 §2 一致', () => {
   assert.deepEqual(DEFAULTS, {
     autoEnabled: false,
     intervalHours: 6,
     dailyLimit: 3,
     lookbackHours: 72,
     dshHome: '',
+    roundLimit: 1,
+    rootsTarget: 20,
+    judgeModelMode: 'follow',
+    judgeProvider: '',
+    judgeModel: '',
+    recordsWorkspace: '',
   })
   assert.deepEqual(normalizeSettings(undefined), DEFAULTS)
   assert.deepEqual(normalizeSettings({}), DEFAULTS)
@@ -40,6 +47,12 @@ test('normalizeSettings 解引用并保留合法值', () => {
     dailyLimit: 5,
     lookbackHours: 48,
     dshHome: '/srv/dsh-home',
+    roundLimit: 1,
+    rootsTarget: 20,
+    judgeModelMode: 'follow',
+    judgeProvider: '',
+    judgeModel: '',
+    recordsWorkspace: '',
   })
 })
 
@@ -139,6 +152,78 @@ test('ruleLines 对缺省配置也能生成规则', () => {
   assert.match(text, /3 栋/)
   assert.match(text, /72 小时/)
 })
+
+test('normalizeSettings 只接受契约范围内的公开版字段，越界回到默认', () => {
+  const accepted = normalizeSettings({
+    roundLimit: 3,
+    rootsTarget: 40,
+    judgeModelMode: 'fixed',
+    judgeProvider: ' deepseek-account ',
+    judgeModel: 'deepseek-flash',
+    recordsWorkspace: 'D:\\6657-repeat',
+  })
+  assert.equal(accepted.roundLimit, 3)
+  assert.equal(accepted.rootsTarget, 40)
+  assert.equal(accepted.judgeModelMode, 'fixed')
+  // 模型名去首尾空白：手填 YAML 常带空格，逐字比较会让「固定模型可用」判断失效。
+  assert.equal(accepted.judgeProvider, 'deepseek-account')
+  assert.equal(accepted.judgeModel, 'deepseek-flash')
+  assert.equal(accepted.recordsWorkspace, 'D:\\6657-repeat')
+
+  const rejected = normalizeSettings({
+    roundLimit: 0,
+    rootsTarget: 30,
+    judgeModelMode: 'auto',
+    judgeProvider: 42,
+    judgeModel: ['x'],
+    recordsWorkspace: 'relative/path',
+  })
+  assert.equal(rejected.roundLimit, DEFAULTS.roundLimit)
+  assert.equal(rejected.rootsTarget, DEFAULTS.rootsTarget)
+  assert.equal(rejected.judgeModelMode, DEFAULTS.judgeModelMode)
+  assert.equal(rejected.judgeProvider, '')
+  assert.equal(rejected.judgeModel, '')
+  assert.equal(rejected.recordsWorkspace, '')
+})
+
+test('validatePatch 校验公开版字段范围并归一模型名', () => {
+  assert.deepEqual(validatePatch({ roundLimit: 2 }), { ok: true, patch: { roundLimit: 2 } })
+  assert.deepEqual(validatePatch({ rootsTarget: 40 }), { ok: true, patch: { rootsTarget: 40 } })
+  assert.deepEqual(
+    validatePatch({ judgeModelMode: 'fixed', judgeProvider: ' deepseek-account ', judgeModel: 'deepseek-flash' }),
+    { ok: true, patch: { judgeModelMode: 'fixed', judgeProvider: 'deepseek-account', judgeModel: 'deepseek-flash' } },
+  )
+  assert.deepEqual(validatePatch({ recordsWorkspace: 'D:\\6657-repeat' }), { ok: true, patch: { recordsWorkspace: 'D:\\6657-repeat' } })
+
+  for (const value of [0, 4, '2', null, true]) {
+    const result = validatePatch({ roundLimit: value })
+    assert.equal(result.ok, false, `roundLimit=${String(value)} 应被拒绝`)
+    assert.match(result.error, /roundLimit/)
+  }
+  for (const value of [0, 15, 30, '20']) {
+    const result = validatePatch({ rootsTarget: value })
+    assert.equal(result.ok, false, `rootsTarget=${String(value)} 应被拒绝`)
+    assert.match(result.error, /rootsTarget/)
+  }
+  assert.match(validatePatch({ judgeModelMode: 'auto' }).error, /judgeModelMode/)
+  assert.match(validatePatch({ judgeProvider: 42 }).error, /judgeProvider/)
+  assert.match(validatePatch({ recordsWorkspace: 'relative/path' }).error, /recordsWorkspace/)
+  assert.match(validatePatch({ judgeModel: 'x'.repeat(201) }).error, /judgeModel/)
+})
+
+test('modelSelectionError：固定模型必须同时填写提供方与模型', () => {
+  assert.equal(modelSelectionError({ judgeModelMode: 'follow' }), null)
+  assert.equal(modelSelectionError({ judgeModelMode: 'fixed', judgeProvider: 'p', judgeModel: 'm' }), null)
+  assert.match(modelSelectionError({ judgeModelMode: 'fixed', judgeProvider: 'p', judgeModel: '  ' }), /固定模型/)
+  assert.match(modelSelectionError({ judgeModelMode: 'fixed' }), /固定模型/)
+})
+
+test('ruleLines 用每轮跟楼上限生成额度短句', () => {
+  const text = ruleLines({ dailyLimit: 5, roundLimit: 3 }).join('\n')
+  assert.match(text, /最多成功跟 5 栋/)
+  assert.match(text, /每轮最多 3 栋/)
+})
+
 
 test('pluginHome：配置覆盖优先，目录落在 <dshHome>/6657-repeat 并自动创建', () => {
   const root = mkdtempSync(join(tmpdir(), 'repeat-home-'))

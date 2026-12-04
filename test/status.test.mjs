@@ -93,6 +93,12 @@ test('/status 覆盖 ARCH §6 的全部字段并给出实际额度', async () =>
     dailyLimit: 3,
     lookbackHours: 72,
     dshHome: '',
+    roundLimit: 1,
+    rootsTarget: 20,
+    judgeModelMode: 'follow',
+    judgeProvider: '',
+    judgeModel: '',
+    recordsWorkspace: '',
     revision: 7,
   })
   assert.equal(view.settingsWritable, true)

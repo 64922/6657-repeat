@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createEngine } from '../lib/engine.mjs'
+import { normalizeSettings } from '../lib/config.mjs'
 import { emptyState } from '../lib/state.mjs'
 
 const NOW = Date.parse('2026-12-03T12:00:00.000Z')
@@ -79,7 +80,7 @@ test('只读轮：写 results.lastTrial，不碰自动计划与发送记录，�
   assert.equal(runRound.calls.length, 1)
   const args = runRound.calls[0]
   assert.equal(args.now, NOW)
-  assert.deepEqual(args.getConfig(), { ...CONFIG, dshHome: '' })
+  assert.deepEqual(args.getConfig(), normalizeSettings({ ...CONFIG, dshHome: '' }))
   assert.equal(args.state, state)
   assert.equal(typeof args.persist, 'function')
   assert.equal(args.signal instanceof AbortSignal, true)
