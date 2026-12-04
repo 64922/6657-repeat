@@ -160,7 +160,7 @@ test('发送失败且平台给出等待时长：写 auto.notBefore、落盘，re
   const saved = persist.calls.at(-1)
   assert.equal(saved.auto.notBefore, NOW + 3000)
   assert.deepEqual(saved.pending, [])
-  assert.equal(saved.attempted.at(-1).outcome, 'released')
+  assert.equal(saved.attempted.at(-1).outcome, 'failed')
 })
 
 test('运行中 maintain 置暂停：写 pending 前复核，0 次发送且 reason 写暂停原因', async () => {

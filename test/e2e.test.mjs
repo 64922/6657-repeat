@@ -389,7 +389,7 @@ test('发送明确失败（平台给等待时长）：释放名额并落盘 notB
   const saved = normalizeState(readJson(file, null))
   assert.equal(saved.auto.notBefore, NOW + 90_000)
   assert.deepEqual(saved.pending, [])
-  assert.equal(saved.attempted.at(-1).outcome, 'released')
+  assert.equal(saved.attempted.at(-1).outcome, 'failed')
   const denied = process.engine.start('auto')
   assert.equal(denied.started, false)
   assert.match(denied.error, /平台要求等待至/)

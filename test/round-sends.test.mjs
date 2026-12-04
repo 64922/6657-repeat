@@ -194,7 +194,7 @@ test('第一栋明确失败（无等待时长）后继续第二栋并发送成�
   assert.equal(result.evaluated.find((item) => item.rootId === '6101').status, 'sent')
   assert.deepEqual(
     state.attempted.filter((item) => item.rootId === '5101'),
-    [{ bvid: VIDEOS[0].bvid, rootId: '5101', at: NOW, outcome: 'released' }],
+    [{ bvid: VIDEOS[0].bvid, rootId: '5101', at: NOW, outcome: 'failed' }],
   )
   assert.deepEqual(state.successes.map((item) => item.rootId), ['6101'])
 })
