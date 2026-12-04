@@ -8,6 +8,7 @@
 4. **环境区只显示本插件真正需要的东西**：自动检测的 DSH 数据目录（可手填覆盖，覆盖值决定 state 与凭证文件位置）和 Node 版本；本插件不需要 Python，因此不显示 Python 状态行。若将来引入需要解释器的传输层，再按「需要时显示」补回。
 5. **设置页保持单文件 `client.js`，行数上限放宽到 600**：DSH 以经典脚本 `<script src>` 加载它，通过 `window.__ModuleLoader__.load` 注册，React 从宿主模块表 `require`；没有打包器、ESM 或 JSX。拆成多个文件需要 client chunk 机制（多脚本加载顺序、模块表 id 与卸载回收），当前宿主版本未验证，贸然拆分可能让设置页静默不注册。因此只有 `client.js` 放宽到 600 行，新增展示优先复用已有的渲染函数；其余 `lib/*` 仍遵守 500 行上限。
 6. **B 站凭证优先 `ctx.credentials`，不可用时回退明文 `credential.json`**：凭证服务可用时只写记录 `dsh-6657-repeat/bilibili`，不落文件；服务缺失（headless/SDK 或宿主裁剪）时写到 `$DSH_HOME/6657-repeat/credential.json`，可读范围取决于数据目录权限。风险边界：明文文件包含 SESSDATA / bili_jct，任何能读该目录的本机进程都能冒用账号，安全性不等价于凭证服务；因此插件不把凭证写入 state、日志或 HTTP 响应，`dshHome` 覆盖必须是可信的绝对路径。凭证服务恢复后不会自动迁移或删除旧文件，卸载或换号时应手动删除该文件。这条回退只为让没有凭证服务的 profile 仍能登录，不是推荐路径。
+   已被 ADR 0005 取代。
 
 影响：插件在 headless/SDK 等没有 web 服务的 profile 里仍可加载，但设置页与 HTTP 路由只在该 profile 有 `connection`/`webServer` 时出现；没有 `ctx.settings`/`configEditor` 时设置页只读（`settingsWritable:false`）。参考项目的 Python venv、headless 会话、每日值班与升级检查均不引入。
 
