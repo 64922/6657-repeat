@@ -194,7 +194,8 @@ test('运行中 maintain 置暂停：写 pending 前复核，0 次发送且 reas
   })
 
   assert.equal(result.outcome, 'none')
-  assert.equal(result.chosen, null)
+  // 契约 §4：chosen 表示本轮排序第一的楼，暂停未发送也不改口径。
+  assert.equal(result.chosen.rootId, '6101')
   assert.match(result.reason, /已暂停/)
   assert.match(result.reason, /需要人工验证/)
   assert.equal(sendCalls.length, 0)

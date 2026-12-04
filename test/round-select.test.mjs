@@ -339,7 +339,7 @@ test('楼尾末句时间并列时按 bvid 升序稳定排序', async () => {
   assert.deepEqual(result.picks.map((item) => item.place), [1, 2])
 })
 
-test('自动轮按拟跟顺序只发送第一栋，第二栋留在拟跟列表等后续工单', async () => {
+test('自动轮按拟跟顺序逐栋发送：第二栋也发送并各自记录回执', async () => {
   const source = makeSource({
     videos: [VIDEO_A, VIDEO_B],
     roots: { [VIDEO_A.bvid]: [hotRoot('5101')], [VIDEO_B.bvid]: [hotRoot('6101')] },
@@ -356,9 +356,10 @@ test('自动轮按拟跟顺序只发送第一栋，第二栋留在拟跟列表�
 
   assert.equal(run.result.outcome, 'chosen')
   assert.deepEqual(idsOf(run.result.picks), [`${VIDEO_A.bvid}:5101`, `${VIDEO_B.bvid}:6101`])
-  assert.equal(run.send.calls.length, 1, '多栋顺序发送是 #18 的范围，本轮只发第一栋')
-  assert.equal(String(run.send.calls[0].root.id), '5101')
+  assert.equal(run.send.calls.length, 2, '按拟跟顺序逐栋发送（#18）')
+  assert.deepEqual(run.send.calls.map((call) => String(call.root.id)), ['5101', '6101'])
+  assert.deepEqual(run.result.sends.map((item) => item.status), ['sent', 'sent'])
   assert.equal(run.result.chosen.rootId, '5101')
   assert.equal(run.result.evaluated.find((item) => item.rootId === '5101').status, 'sent')
-  assert.equal(run.result.evaluated.find((item) => item.rootId === '6101').status, 'candidate')
+  assert.equal(run.result.evaluated.find((item) => item.rootId === '6101').status, 'sent')
 })

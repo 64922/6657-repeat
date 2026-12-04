@@ -237,9 +237,13 @@ test('发送前楼尾转向：放弃发送、记为 none，state 不变', async 
   const before = history()
 
   assert.equal(run.result.outcome, 'none')
-  assert.equal(run.result.chosen, null)
+  // 契约 §4：chosen 表示本轮排序第一的楼，复核未通过也不改口径。
+  assert.equal(run.result.chosen.rootId, '5001')
   assert.equal(run.result.send, null)
   assert.match(run.result.reason, /发送前复核未通过：楼尾已变化/)
+  assert.deepEqual(run.result.notSelected, [
+    { bvid: VIDEO.bvid, rootId: '5001', reason: '发送前复核未通过' },
+  ])
   assert.equal(run.send.calls.length, 0)
   assert.equal(run.persistCalls.length, 0)
   assert.deepEqual(run.state, before)
@@ -268,7 +272,7 @@ test('发送前新来的人仍接原句（新 UID、同文）：继续发送，�
   assert.equal(run.result.chosen.lastAt, NOW - 5 * MINUTE)
 })
 
-test('发送前开关关闭：不发送、chosen 为 null、不写 state', async () => {
+test('发送前开关关闭：不发送、chosen 仍指向拟跟第一栋、不写 state', async () => {
   let configCalls = 0
   const source = makeSource({ roots: normalRoots(), threads: normalThreads() })
   const judge = makeJudge({
@@ -284,7 +288,7 @@ test('发送前开关关闭：不发送、chosen 为 null、不写 state', async
   })
 
   assert.equal(run.result.outcome, 'none')
-  assert.equal(run.result.chosen, null)
+  assert.equal(run.result.chosen.rootId, '5001')
   assert.equal(run.result.send, null)
   assert.match(run.result.reason, /发送前复核：自动跟楼已关闭/)
   assert.equal(run.send.calls.length, 0)
@@ -330,7 +334,7 @@ test('发送前账号核验失败：outcome error（auth），不发送；运行
   })
   assert.equal(failed.result.outcome, 'error')
   assert.deepEqual(failed.result.error, authError)
-  assert.equal(failed.result.chosen, null)
+  assert.equal(failed.result.chosen.rootId, '5001')
   assert.equal(failed.send.calls.length, 0)
   assert.equal(failed.persistCalls.length, 0)
 
@@ -353,7 +357,7 @@ test('发送前楼尾重读不完整：outcome none，说明无法核实，不�
   const run = await runOnce({ source, judge })
 
   assert.equal(run.result.outcome, 'none')
-  assert.equal(run.result.chosen, null)
+  assert.equal(run.result.chosen.rootId, '5001')
   assert.match(run.result.reason, /楼尾无法核实/)
   assert.equal(run.send.calls.length, 0)
   assert.equal(run.persistCalls.length, 0)
@@ -373,7 +377,7 @@ test('发送前楼尾重读报错：outcome error，保留原始错误，不发�
 
   assert.equal(run.result.outcome, 'error')
   assert.deepEqual(run.result.error, readError)
-  assert.equal(run.result.chosen, null)
+  assert.equal(run.result.chosen.rootId, '5001')
   assert.equal(run.send.calls.length, 0)
   assert.equal(run.persistCalls.length, 0)
 })
