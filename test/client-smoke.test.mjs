@@ -156,8 +156,27 @@ test('client.js 控制在 1600 行内（ADR 0004 放宽单文件上限，配合�
   assert.ok(lines <= 1600, `client.js 有 ${lines} 行，超过 1600 行上限`)
 })
 
+test('带控件的行不把描述列压窄：整行可换行且文字列有保底宽度（1.0.1 修复）', () => {
+  const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  const css = /const CSS = `([\s\S]*?)`/.exec(source)
+  assert.ok(css, '没有找到 CSS 模板字符串')
+  const text = css[1]
+  const row = /\[data-rp-row\]\{([^}]*)\}/.exec(text)
+  assert.ok(row, '没有 data-rp-row 规则')
+  // 0.2.0 的写法是 flex + min-width:0：右侧控件变宽后会把中文描述压成每行一个字。
+  assert.match(row[1], /flex-wrap:wrap/, '行必须允许换行，空间不够时让控件落到下一行')
+  const grow = /\[data-rp-grow\]\{([^}]*)\}/.exec(text)
+  assert.ok(grow, '没有 data-rp-grow 规则')
+  assert.doesNotMatch(grow[1], /min-width:0(;|$)/, '描述列不能再被压到 0 宽')
+  assert.match(grow[1], /min-width:2\d\dpx/, '描述列要有 ≥200px 的保底宽度')
+  // 输入框不能被 flex 压缩：数字框缩到几个像素就没法用了。
+  const input = /\[data-rp-input\]\{([^}]*)\}/.exec(text)
+  assert.ok(input, '没有 data-rp-input 规则')
+  assert.match(input[1], /flex:none/, '输入框不参与 flex 压缩')
+})
+
 test('package.json 元数据：client 导出、dsh.client、qrcode 依赖与版本', () => {
-  assert.equal(packageJson.version, '1.0.0')
+  assert.equal(packageJson.version, '1.0.1')
   assert.equal(packageJson.exports['./client'], './client.js')
   assert.equal(packageJson.exports['./icon'], './icon.svg')
   assert.equal(packageJson.dsh.client.platform, 'web')

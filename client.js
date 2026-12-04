@@ -121,16 +121,19 @@ window.__ModuleLoader__.load({
 [data-rp-panel]{display:flex;flex-direction:column;gap:12px;}
 [data-rp-section]{display:flex;flex-direction:column;gap:4px;margin-top:8px;}
 [data-rp-h]{margin:8px 0 0;font-size:14px;line-height:20px;font-weight:500;}
-[data-rp-row]{display:flex;align-items:center;justify-content:space-between;gap:24px;padding:16px 0;border-bottom:0.5px solid var(--dsw-alias-border-l2,#0002);}
+[data-rp-row]{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px 24px;padding:16px 0;border-bottom:0.5px solid var(--dsw-alias-border-l2,#0002);}
 [data-rp-row]:last-child{border-bottom:none;}
-[data-rp-grow]{flex:1;min-width:0;}
+/* 文字列必须保底宽度：右侧控件（分段按钮+输入框+保存）比 0.2.0 宽得多，
+   只写 flex:1;min-width:0 会在窄面板里把描述压成每行一个字。空间不够时
+   让整行换行，而不是压缩文字列（1.0.1 修复）。 */
+[data-rp-grow]{flex:1 1 260px;min-width:260px;}
 [data-rp-label]{font-size:14px;line-height:20px;}
-[data-rp-desc]{margin-top:4px;color:var(--dsw-alias-label-secondary,#5b6068);font-size:12px;line-height:18px;}
-[data-rp-inline]{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+[data-rp-desc]{margin-top:4px;color:var(--dsw-alias-label-secondary,#5b6068);font-size:12px;line-height:18px;overflow-wrap:anywhere;}
+[data-rp-inline]{display:flex;align-items:center;gap:8px;flex-wrap:wrap;max-width:100%;}
 /* 二选一（判读模型来源）：原生 radio 保证键盘可达，标签只补排版。 */
 [data-rp-choice]{display:inline-flex;align-items:center;gap:6px;font-size:13px;line-height:18px;cursor:pointer;}
 [data-rp-choice] input{accent-color:var(--dsw-alias-brand-primary,#4c8dff);margin:0;}
-[data-rp-input]{box-sizing:border-box;width:120px;padding:6px 8px;border-radius:6px;font:inherit;font-size:13px;color:inherit;background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.08));border:1px solid var(--dsw-alias-border-l2,#0002);}
+[data-rp-input]{box-sizing:border-box;flex:none;width:120px;padding:6px 8px;border-radius:6px;font:inherit;font-size:13px;color:inherit;background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.08));border:1px solid var(--dsw-alias-border-l2,#0002);}
 [data-rp-input][data-wide]{width:280px;max-width:100%;}
 [data-rp-textarea]{box-sizing:border-box;width:100%;min-height:200px;padding:8px;border-radius:6px;font:inherit;font-size:12px;line-height:18px;color:inherit;background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.08));border:1px solid var(--dsw-alias-border-l2,#0002);}
 /* 主按钮与开关的颜色一律取宿主主题 token：品牌底色在深色主题下是近白，

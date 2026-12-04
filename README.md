@@ -4,9 +4,9 @@
   <p>在 DSH 设置里扫码绑定 B 站账号，自动挑选「玩机器」相关视频楼中楼里的复读串：只读试跑告诉你原本会接哪几栋，开启自动跟楼后按你设的上限逐栋接一句复读。</p>
   <p>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
-    <a href="https://github.com/64922/6657-repeat/releases"><img src="https://img.shields.io/badge/version-1.0.0-blue.svg" alt="1.0.0"></a>
+    <a href="https://github.com/64922/6657-repeat/releases"><img src="https://img.shields.io/badge/version-1.0.1-blue.svg" alt="1.0.1"></a>
   </p>
-  <p><strong>公开版 1.0.0（Windows 桌面 DSH 首发）</strong> · 已在 DSH 0.2.2-rc.5 的 desktop profile 完成扫码、四页设置、只读试跑、跟楼记录与<strong>一次真实线上发送并回读</strong>；macOS / Linux 待验证</p>
+  <p><strong>公开版 1.0.1（Windows 桌面 DSH 首发）</strong> · 已在 DSH 0.2.2-rc.5 的 desktop profile 完成扫码、四页设置、只读试跑、跟楼记录与<strong>一次真实线上发送并回读</strong>；macOS / Linux 待验证</p>
 </div>
 
 `dsh-6657-repeat` 是 DeepSeek Harness（DSH）的插件。它把「找视频、展开楼中楼、确认楼尾、判断该不该接」这一串人工操作收进 DSH 原生设置页，并在你显式开启自动跟楼后，按规则替你接一句复读。
@@ -40,9 +40,9 @@
 - 一个可以扫码的 B 站 App 账号（建议使用专用账号）。
 - 不需要 Python，也不需要单独安装 Node：插件运行在 DSH 进程内，二维码由插件自带的 `qrcode` 依赖生成。
 
-### 安装（1.0.0 安装包）
+### 安装（1.0.1 安装包）
 
-1. 从 [Releases](https://github.com/64922/6657-repeat/releases) 下载 `dsh-6657-repeat-1.0.0.tgz`，解压到任意目录（解压后目录里应有 `package.json` 与 `index.js`）。
+1. 从 [Releases](https://github.com/64922/6657-repeat/releases) 下载 `dsh-6657-repeat-1.0.1.tgz`，解压到任意目录（解压后目录里应有 `package.json` 与 `index.js`）。
 2. 在 DSH 里打开「插件」页 → 添加插件 → 选择刚才解压出来的目录。
 3. 重启 DSH，打开 **设置 → 自动跟楼**，能看到四个页签即安装成功。
 
@@ -62,10 +62,10 @@ dsh plugin --profile desktop add github:64922/6657-repeat
 
 ### 从 0.2.0 升级
 
-1. 用 1.0.0 的目录替换原来的插件目录（或重新添加），重启 DSH。
+1. 用 1.0.1 的目录替换原来的插件目录（或重新添加），重启 DSH。
 2. 原有配置会自动补齐新字段：主楼读取目标 20、每轮上限 1、判读模型跟随 DSH。
 3. 绑定账号、滚动额度、待确认与去重记录、历史跟楼记录都会保留（状态文件自动升级到 v2）。
-4. **如果旧版曾把凭证写在 `$DSH_HOME/6657-repeat/credential.json`**：1.0.0 不再读取该文件（见 [ADR 0005](docs/adr/0005-credentials-only.md)）。请删除它，然后重新扫码绑定一次；账号与额度记录不受影响。
+4. **如果旧版曾把凭证写在 `$DSH_HOME/6657-repeat/credential.json`**：1.0.1 不再读取该文件（见 [ADR 0005](docs/adr/0005-credentials-only.md)）。请删除它，然后重新扫码绑定一次；账号与额度记录不受影响。
 5. 0.2.0 的行为差异：首次开启不再立即检查，而是显示「首次检查」时间；每轮改为按上限逐栋发送，不再固定 1 栋。
 
 ### 第一次使用
@@ -189,7 +189,7 @@ lib/engine.mjs（单轮互斥、调度、暂停、结果落盘）
 npm test
 ```
 
-当前 **412 项通过 / 0 失败**，全部离线运行，不发送任何公开评论。
+当前 **413 项通过 / 0 失败**，全部离线运行，不发送任何公开评论。
 
 | 能力 | 状态 |
 |---|---|
