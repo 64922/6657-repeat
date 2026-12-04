@@ -409,12 +409,25 @@ window.__ModuleLoader__.load({
       const used = Number(quota.used) || 0
       const pending = Number(quota.pending) || 0
       const remaining = Number.isFinite(Number(quota.remaining)) ? Number(quota.remaining) : Math.max(0, limit - used)
+      // 每轮上限只认 1–3；非法值按默认 1 显示，与宿主 normalizeSettings 口径一致。
+      const roundLimit = [1, 2, 3].includes(Number(cfg.roundLimit)) ? Number(cfg.roundLimit) : 1
       return h(Section, { title: '跟楼与额度' },
         h(Row, {
           label: '滚动 24 小时额度',
           desc: '已用 ' + used + ' / ' + limit + ' · 待确认 ' + pending + ' · 剩余 ' + remaining + '（窗口 ' + (quota.windowHours || 24) + ' 小时）',
         },
           h(Badge, { text: '剩余 ' + remaining, tone: remaining > 0 ? 'good' : 'warn' })),
+        h(Row, {
+          label: '每轮跟楼上限',
+          desc: '一轮自动检查最多跟几栋不同主楼，默认 1 栋；实际仍受剩余额度约束（当前最多 ' + Math.min(roundLimit, Math.max(0, remaining)) + ' 栋）。',
+        },
+          h('div', { 'data-rp-inline': '' },
+            [1, 2, 3].map((value) => h(Button, {
+              key: value,
+              primary: roundLimit === value,
+              'aria-pressed': roundLimit === value ? 'true' : 'false',
+              onClick: () => patch({ roundLimit: value }, '每轮跟楼上限', 'quota'),
+            }, value + ' 栋')))),
         h(Row, {
           label: '检查间隔与每轮额度',
           desc: '到点才检查；额度按成功跟楼计数，待确认的楼暂占一个名额。改完按回车或失焦即保存。',
@@ -617,6 +630,30 @@ window.__ModuleLoader__.load({
       if (result.reason) rows.push(result.reason); if (result.error) rows.push(errorText(result.error))
       return rows.filter(Boolean).map((line, index) => h('div', { key: 'info-' + index, 'data-rp-desc': '' }, line))
     }
+    /** 本轮拟跟顺序：宿主已按契约 §4 排好序，前端只按顺序展示，不重算。 */
+    function picksRows(result, keyPrefix) {
+      const picks = Array.isArray(result.picks) ? result.picks : []
+      if (picks.length === 0) return []
+      return [
+        h('div', { key: keyPrefix + '-picks-title', 'data-rp-desc': '' },
+          '本轮拟跟顺序（' + picks.length + ' 栋，按楼尾从新到旧）：'),
+        ...picks.map((pick, index) => h('div', { key: keyPrefix + '-pick-' + index, 'data-rp-item': '' },
+          h('div', { 'data-rp-text': '' }, (index + 1) + '. ' + (pick.text || '（没有原文）')),
+          h('div', { 'data-rp-desc': '' }, '原楼：', h(ExtLink, { href: pick.link }, pick.link)),
+          pick.reason ? h('div', { 'data-rp-desc': '' }, '判读：' + pick.reason) : null,
+          evidenceText(pick.evidence) ? h('div', { 'data-rp-desc': '' }, evidenceText(pick.evidence)) : null)),
+      ]
+    }
+    /** 未选原因：模型跳过 / 剩余额度不足 / 超出每轮上限 / 发送前复核未通过。 */
+    function notSelectedRows(result, keyPrefix) {
+      const list = Array.isArray(result.notSelected) ? result.notSelected : []
+      if (list.length === 0) return []
+      return [
+        h('div', { key: keyPrefix + '-none-title', 'data-rp-desc': '' }, '未选原因：'),
+        ...list.map((item, index) => h('div', { key: keyPrefix + '-none-' + index, 'data-rp-desc': '' },
+          (item.bvid || '') + ' 楼 ' + (item.rootId || '—') + '：' + (item.reason || ''))),
+      ]
+    }
     function ResultsSection({ st }) {
       const results = st.results || {}
       const schedule = st.schedule || {}
@@ -631,6 +668,7 @@ window.__ModuleLoader__.load({
           '选中：', h(ExtLink, { href: auto.chosen.link }, auto.chosen.text || auto.chosen.link)))
         const autoProof = auto.chosen && evidenceText(auto.chosen.evidence)
         if (autoProof) autoBody.push(h('div', { key: 'proof', 'data-rp-desc': '' }, autoProof))
+        autoBody.push(...picksRows(auto, 'auto'), ...notSelectedRows(auto, 'auto'))
         autoBody.push(h('div', { key: 'next', 'data-rp-desc': '' }, nextText))
       } else if (schedule.enabled) autoBody.push(h('div', { key: 'next', 'data-rp-desc': '' }, nextText))
       const trialBody = trial ? infoRows(trial) : [h('div', { key: 'empty', 'data-rp-desc': '' }, '还没有只读试跑记录。')]
@@ -641,12 +679,17 @@ window.__ModuleLoader__.load({
         if (trial.chosen.reason) trialBody.push(h('div', { key: 'why', 'data-rp-desc': '' }, '理由：' + trial.chosen.reason))
         if (evidenceText(trial.chosen.evidence)) trialBody.push(h('div', { key: 'proof', 'data-rp-desc': '' }, evidenceText(trial.chosen.evidence)))
       }
-      for (const item of (trial && Array.isArray(trial.modelSkipped) ? trial.modelSkipped.slice(0, 3) : [])) {
-        trialBody.push(h('div', { key: 'skip-' + item.rootId, 'data-rp-item': '' },
-          h('div', { 'data-rp-text': '' }, '被模型跳过：' + (item.text || '')),
-          h('div', { 'data-rp-desc': '' }, '原楼：', h(ExtLink, { href: item.link }, item.link)),
-          h('div', { 'data-rp-desc': '' }, '理由：' + (item.reason || '')),
-          evidenceText(item.evidence) ? h('div', { 'data-rp-desc': '' }, evidenceText(item.evidence)) : null))
+      if (trial) {
+        trialBody.push(...picksRows(trial, 'trial'), ...notSelectedRows(trial, 'trial'))
+        // 旧版本存下的结果没有 evaluated；那时才回退到 modelSkipped 兼容展示，避免与新结果重复。
+        const legacySkipped = Array.isArray(trial.evaluated) ? [] : trial.modelSkipped
+        for (const item of (Array.isArray(legacySkipped) ? legacySkipped.slice(0, 3) : [])) {
+          trialBody.push(h('div', { key: 'skip-' + item.rootId, 'data-rp-item': '' },
+            h('div', { 'data-rp-text': '' }, '被模型跳过：' + (item.text || '')),
+            h('div', { 'data-rp-desc': '' }, '原楼：', h(ExtLink, { href: item.link }, item.link)),
+            h('div', { 'data-rp-desc': '' }, '理由：' + (item.reason || '')),
+            evidenceText(item.evidence) ? h('div', { 'data-rp-desc': '' }, evidenceText(item.evidence)) : null))
+        }
       }
       return h(Section, { title: '最近结果' },
         h('div', { 'data-rp-item': '' }, h('div', { 'data-rp-label': '' }, '最近自动检查'), autoBody),
