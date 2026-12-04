@@ -6,6 +6,7 @@ import { emptyState } from '../lib/state.mjs'
 
 const NOW = Date.parse('2026-12-03T12:00:00.000Z')
 const HOUR = 3600_000
+const DAY = 24 * HOUR
 const CONFIG = { intervalHours: 6, dailyLimit: 3, lookbackHours: 72, autoEnabled: true }
 
 function resultOf(overrides = {}) {
@@ -152,6 +153,35 @@ test('syncConfig：关闭→开启只写 enabledAt 与计划时间，不启动�
   await until(() => state.running === null, '手动 auto 结束')
   assert.equal(runRound.calls.length, 1)
   assert.equal(state.auto.lastCheckStartedAt, NOW)
+})
+
+test('停用很久后再开启：计划锚定 enabledAt，+5 分钟的 tick 不启动、到点才启动', async () => {
+  const clock = { current: NOW }
+  const config = { ...CONFIG, autoEnabled: false }
+  const state = emptyState()
+  state.auto.enabledAt = NOW - 30 * DAY
+  state.auto.lastCheckStartedAt = NOW - 30 * DAY
+  state.auto.nextDueAt = null
+  const runRound = fakeRunRound(() => resultOf({ mode: 'auto', outcome: 'none' }))
+  const { engine } = harness({ config, state, runRound, now: () => clock.current })
+
+  // 关闭 → 开启：nextDueAt 只能从 enabledAt 起算；旧检查时间 + 间隔早已是过去。
+  await engine.syncConfig({ before: { ...CONFIG, autoEnabled: false }, after: CONFIG })
+  Object.assign(config, CONFIG)
+  assert.equal(state.auto.enabledAt, NOW)
+  assert.equal(state.auto.nextDueAt, NOW + 6 * HOUR)
+
+  // 开启 5 分钟后 tick：不能因为旧检查时间立刻开跑。
+  clock.current = NOW + 5 * 60_000
+  assert.equal(engine.checkDue(clock.current).started, false)
+  assert.equal(runRound.calls.length, 0)
+
+  // 到 enabledAt + 间隔 才启动第一轮。
+  clock.current = NOW + 6 * HOUR
+  assert.equal(engine.checkDue(clock.current).started, true)
+  await until(() => state.running === null, '开启后的第一轮')
+  assert.equal(runRound.calls.length, 1)
+  assert.equal(state.auto.lastCheckStartedAt, NOW + 6 * HOUR)
 })
 
 test('syncConfig：改间隔按新间隔重算；关闭清 nextDueAt 但保留 enabledAt；无关字段不动计划', async () => {

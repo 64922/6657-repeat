@@ -6,6 +6,7 @@ import { emptyState, normalizeState } from '../lib/state.mjs'
 
 const NOW = Date.parse('2026-12-03T12:00:00.000Z')
 const HOUR = 3600_000
+const DAY = 24 * HOUR
 const CONFIG = { autoEnabled: true, intervalHours: 6, dailyLimit: 3, lookbackHours: 72, dshHome: '' }
 
 /** 只改 auto 字段的 state 副本；其余形状与真实状态一致。 */
@@ -69,8 +70,10 @@ test('nextDueAt：基准是「上次检查开始时间 ?? 开启时间」+ 间�
   // 首次开启还没有上次检查：基准是开启时间，不是「立即」。
   assert.equal(nextDueAt({ enabledAt: NOW, intervalHours: 6 }), NOW + 6 * HOUR)
   assert.equal(nextDueAt({ lastCheckStartedAt: null, enabledAt: NOW, intervalHours: 2 }), NOW + 2 * HOUR)
-  // 有上次检查时开启时间只作历史记录，不再参与到期计算。
+  // 同一启用周期内（上次检查晚于开启时间），以检查时间为基准。
   assert.equal(nextDueAt({ lastCheckStartedAt: NOW, enabledAt: NOW - 10 * HOUR, intervalHours: 6 }), NOW + 6 * HOUR)
+  // 停用很久后再开启：旧检查时间早于本次开启时间，基准必须是 enabledAt（契约 §3）。
+  assert.equal(nextDueAt({ lastCheckStartedAt: NOW - 30 * DAY, enabledAt: NOW, intervalHours: 6 }), NOW + 6 * HOUR)
   // 非法间隔没有到期时间；配置层会保证正整数，这里只防御坏值。
   assert.equal(nextDueAt({ lastCheckStartedAt: NOW, intervalHours: 0 }), null)
   assert.equal(nextDueAt({ lastCheckStartedAt: NOW, intervalHours: 'x' }), null)
@@ -113,6 +116,13 @@ test('首次开启：按开启时间 + 间隔到期，不在开启瞬间到期�
     config: CONFIG,
     now: NOW,
   }), false)
+
+  // 停用很久后再开启：旧 lastCheckStartedAt 早于本次 enabledAt，计划仍从开启时间起算，
+  // 不能因为旧检查时间 + 间隔落在过去就立刻开跑（契约 §3）。
+  const reopened = autoState({ enabledAt: NOW, lastCheckStartedAt: NOW - 30 * DAY })
+  assert.equal(isDue({ state: reopened, config: CONFIG, now: NOW + 5 * 60_000 }), false)
+  assert.equal(nextWakeAt({ state: reopened, config: CONFIG }), NOW + 6 * HOUR)
+  assert.equal(isDue({ state: reopened, config: CONFIG, now: NOW + 6 * HOUR }), true)
 })
 
 test('首次开启的计划时刻到达后，checkDue 才启动第一轮', async () => {
