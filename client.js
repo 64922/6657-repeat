@@ -82,6 +82,12 @@ window.__ModuleLoader__.load({
       incomplete: '楼尾不完整',
       empty: '没有可见热评',
     }
+    // 逐栋发送回执（契约 §5）：unknown 表示请求可能已发出，不能显示成“失败”。
+    const SEND_STATUS_TEXT = {
+      sent: '已跟楼',
+      unknown: '待确认',
+      failed: '未发送',
+    }
 
     const CSS = `
 [data-rp-page]{display:flex;flex-direction:column;gap:12px;max-width:720px;color:var(--dsw-alias-label-primary,inherit);}
@@ -897,6 +903,20 @@ window.__ModuleLoader__.load({
           evidenceText(pick.evidence) ? h('div', { 'data-rp-desc': '' }, evidenceText(pick.evidence)) : null)),
       ]
     }
+    /** 本轮逐栋结果（#18）：宿主按发送顺序给出回执，失败行带错误码与原因。 */
+    function sendsRows(result, keyPrefix) {
+      const sends = Array.isArray(result.sends) ? result.sends : []
+      if (sends.length === 0) return []
+      return [
+        h('div', { key: keyPrefix + '-sends-title', 'data-rp-desc': '' }, '本轮逐栋结果（按发送顺序）：'),
+        ...sends.map((item, index) => h('div', { key: keyPrefix + '-send-' + index, 'data-rp-item': '' },
+          h('div', { 'data-rp-text': '' },
+            (index + 1) + '. 楼 ' + (item.rootId || '—') + ' · ' + (SEND_STATUS_TEXT[item.status] || item.status || '—')),
+          item.rpid ? h('div', { 'data-rp-desc': '' }, '回复 ID：' + item.rpid) : null,
+          Number(item.at) > 0 ? h('div', { 'data-rp-desc': '' }, '时间：' + fmtTime(item.at)) : null,
+          item.error ? h('div', { 'data-rp-desc': '' }, errorText(item.error)) : null)),
+      ]
+    }
     /** 未选原因：模型跳过 / 剩余额度不足 / 超出每轮上限 / 发送前复核未通过。 */
     function notSelectedRows(result, keyPrefix) {
       const list = Array.isArray(result.notSelected) ? result.notSelected : []
@@ -921,7 +941,7 @@ window.__ModuleLoader__.load({
           '选中：', h(ExtLink, { href: auto.chosen.link }, auto.chosen.text || auto.chosen.link)))
         const autoProof = auto.chosen && evidenceText(auto.chosen.evidence)
         if (autoProof) autoBody.push(h('div', { key: 'proof', 'data-rp-desc': '' }, autoProof))
-        autoBody.push(...picksRows(auto, 'auto'), ...notSelectedRows(auto, 'auto'))
+        autoBody.push(...picksRows(auto, 'auto'), ...sendsRows(auto, 'auto'), ...notSelectedRows(auto, 'auto'))
         autoBody.push(h('div', { key: 'next', 'data-rp-desc': '' }, nextText))
       } else if (schedule.enabled) autoBody.push(h('div', { key: 'next', 'data-rp-desc': '' }, nextText))
       const trialBody = trial ? infoRows(trial) : [h('div', { key: 'empty', 'data-rp-desc': '' }, '还没有只读试跑记录。')]
