@@ -390,6 +390,50 @@ test('确认成功时同步结果区：lastAuto.send 从 unknown 改为 sent，r
   assert.equal(other.results.lastAuto.reason, '发送结果未知，已记为待确认')
 })
 
+test('多栋发送的第 2 栋 unknown 核实成功后，同步 lastAuto.sends 逐栋回执', async (t) => {
+  // 真机背景：一轮跟了 2 栋，第 2 栋回执丢失；重启后核实成功。逐栋回执数组 sends
+  // 必须从 unknown 改为 sent，页面才能把「待确认」清掉（契约 §7）。
+  const dir = mkdtempSync(join(tmpdir(), 'repeat-pending-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'state.json')
+  const state = makeState([{ rootId: '5002' }])
+  const firstAt = ATTEMPTED_AT - 60_000
+  const sends = [
+    { bvid: BVID, rootId: '5001', status: 'sent', rpid: '8001', at: firstAt, error: null },
+    { bvid: BVID, rootId: '5002', status: 'unknown', rpid: null, at: ATTEMPTED_AT, error: null },
+  ]
+  state.results.lastAuto = {
+    mode: 'auto',
+    outcome: 'chosen',
+    chosen: { bvid: BVID, rootId: '5001', link: LINK, text: TEXT },
+    sends,
+    // 单值视图取最后一条回执（第 2 栋的 unknown），与逐栋数组口径不同。
+    send: { status: 'unknown', at: ATTEMPTED_AT },
+    reason: '已跟楼；发送结果未知，剩余候选不发送',
+  }
+  writeJsonAtomic(file, state)
+
+  // 新进程：只从 state.json 回读，再让 maintain 读到绑定 UID 的同文回复。
+  const restarted = normalizeState(readJson(file, emptyState()))
+  const ctime = Math.floor(ATTEMPTED_AT / 1000) + 30
+  const client = makeClient(() => ({ ok: true, complete: true, replies: [rawReply({ ctime, root: '5002' })] }))
+  const { engine } = makeEngine(restarted, { maintainPending: maintainWith(client) })
+  const summary = await engine.maintain(NOW)
+  assert.equal(summary.confirmed.length, 1)
+
+  const lastAuto = restarted.results.lastAuto
+  assert.deepEqual(lastAuto.sends[0], sends[0], '第 1 栋已成功的回执保持不变')
+  assert.deepEqual(lastAuto.sends[1], {
+    bvid: BVID, rootId: '5002', status: 'sent', rpid: '9001', at: ctime * 1000, error: null,
+  })
+  assert.deepEqual(restarted.results.lastSuccess, {
+    at: ctime * 1000, link: `https://www.bilibili.com/video/${BVID}#reply5002`, bvid: BVID, rootId: '5002',
+  })
+  // 单值视图匹配最后一条 sends，按既有形状同步为 sent。
+  assert.deepEqual(lastAuto.send, { status: 'sent', rpid: '9001', at: ctime * 1000 })
+  assert.equal(lastAuto.reason, '待确认已核实为成功')
+})
+
 test('没有绑定 UID → 直接 skipped，不读楼也不联网', async () => {
   const state = makeState()
   const client = makeClient(() => { throw new Error('没有 UID 时不该读楼') })

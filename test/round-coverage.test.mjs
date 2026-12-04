@@ -146,6 +146,112 @@ test('热评读取失败：失败视频记为 error、已查数量保留，再�
   assert.equal(send.calls.length, 0)
 })
 
+for (const code of [12006, -404]) {
+  test(`楼尾读取 ${code} 表示楼已消失：跳过该栋，继续读后续楼与视频`, async () => {
+    // 真机现象：热评列表里还挂着的主楼，读楼尾时已返回 12006；这不是本轮读取失败，
+    // B 笔记 §5 对 12006 的处置是「重新拉列表」，所以只跳过这一栋，不能结束整轮。
+    const gone = { kind: 'unknown', code, message: '没有该评论', at: NOW }
+    const source = makeSource({
+      videos: [VIDEO_A, VIDEO_B],
+      roots: {
+        [VIDEO_A.bvid]: ['8601', '8602', '8603'].map(hotRoot),
+        [VIDEO_B.bvid]: [hotRoot('8701')],
+      },
+      threads: {
+        [`${VIDEO_A.bvid}:8601`]: makeThread('8601', [
+          { author: '1001', text: '已在接的梗', at: NOW - 2 * HOUR },
+          { author: '1002', text: '已在接的梗', at: NOW - 1 * HOUR },
+        ]),
+        [`${VIDEO_A.bvid}:8603`]: makeThread('8603', [
+          { author: '1001', text: '后一栋梗', at: NOW - 4 * HOUR },
+          { author: '1002', text: '后一栋梗', at: NOW - 3 * HOUR },
+        ]),
+        [`${VIDEO_B.bvid}:8701`]: makeThread('8701', [
+          { author: '1003', text: '后视频梗', at: NOW - 3 * HOUR },
+          { author: '1004', text: '后视频梗', at: NOW - 2 * HOUR },
+        ]),
+      },
+      errors: { thread: { [`${VIDEO_A.bvid}:8602`]: gone } },
+    })
+    const judge = makeJudge({
+      已在接的梗: { follow: true, commonReaction: false, reason: '可以接' },
+      后一栋梗: { follow: true, commonReaction: false, reason: '可以接' },
+      后视频梗: { follow: true, commonReaction: false, reason: '可以接' },
+    })
+    const { result } = await runRoundFor({ source, judge })
+
+    assert.notEqual(result.outcome, 'error', '单栋楼消失不能把整轮打成错误')
+    assert.equal(result.error, null)
+    assert.equal(result.skipCounts['read-error'], 1, '消失的楼按读取失败计数，但不结束本轮')
+    // 第 2 栋消失后，第 3 栋与下一个视频照常读取、判读。
+    assert.deepEqual(source.calls.thread, [
+      `${VIDEO_A.bvid}:8601`, `${VIDEO_A.bvid}:8602`, `${VIDEO_A.bvid}:8603`, `${VIDEO_B.bvid}:8701`,
+    ])
+    assert.equal(judge.calls.length, 3)
+    assert.deepEqual(result.examined, {
+      videos: 2,
+      roots: 4,
+      threads: 3,
+      candidates: 3,
+      perVideo: [
+        { bvid: VIDEO_A.bvid, title: VIDEO_A.title, target: 20, read: 3, status: 'short' },
+        { bvid: VIDEO_B.bvid, title: VIDEO_B.title, target: 20, read: 1, status: 'short' },
+      ],
+    })
+  })
+}
+
+for (const code of [12002, -404]) {
+  test(`热评读取 ${code}：该视频记 empty，继续读取下一个视频`, async () => {
+    // 评论区已关闭（12002）或视频不存在（-404）时没有可用主楼：按无热评处理并继续，
+    // 不能让它把整轮打成 error、连带丢掉后面视频的候选。
+    const closed = { kind: 'unknown', code, message: '评论区已关闭', at: NOW }
+    const source = makeSource({
+      videos: [VIDEO_A, VIDEO_B],
+      roots: { [VIDEO_B.bvid]: [hotRoot('8801')] },
+      threads: {
+        [`${VIDEO_B.bvid}:8801`]: makeThread('8801', [
+          { author: '1001', text: '后视频梗', at: NOW - 2 * HOUR },
+          { author: '1002', text: '后视频梗', at: NOW - 1 * HOUR },
+        ]),
+      },
+      errors: { hotRoots: { [VIDEO_A.bvid]: closed } },
+    })
+    const judge = makeJudge({ 后视频梗: { follow: true, commonReaction: false, reason: '可以接' } })
+    const { result } = await runRoundFor({ source, judge })
+
+    assert.notEqual(result.outcome, 'error')
+    assert.equal(result.error, null)
+    assert.deepEqual(source.calls.hotRoots, [VIDEO_A.bvid, VIDEO_B.bvid], '关闭评论区的视频不中断后续读取')
+    assert.equal(judge.calls.length, 1, '后续视频的候选照常判读')
+    assert.equal(result.skipCounts['no-roots'], 1)
+    assert.equal(result.skipCounts['read-error'], 0, '评论区关闭不是读取失败')
+    assert.deepEqual(result.examined.perVideo, [
+      { bvid: VIDEO_A.bvid, title: VIDEO_A.title, target: 20, read: 0, status: 'empty' },
+      { bvid: VIDEO_B.bvid, title: VIDEO_B.title, target: 20, read: 1, status: 'short' },
+    ])
+    assert.equal(result.examined.videos, 2, '评论区关闭的视频仍算已查看，覆盖行与视频数一致')
+  })
+}
+
+test('楼尾读取遇到真正的网络错误仍结束本轮，保留已查数量与错误码', async () => {
+  // 回归保护：只有「楼已消失」才跳过；网络/超时等未知错误仍按 ADR 0002 结束本轮。
+  const network = { kind: 'unknown', code: 'NETWORK', message: 'fetch failed', at: NOW }
+  const source = makeSource({
+    videos: [VIDEO_A],
+    roots: { [VIDEO_A.bvid]: ['8901', '8902'].map(hotRoot) },
+    errors: { thread: { [`${VIDEO_A.bvid}:8902`]: network } },
+  })
+  const { result } = await runRoundFor({ source, judge: makeJudge() })
+  assert.equal(result.outcome, 'error')
+  assert.deepEqual(result.error, network)
+  assert.deepEqual(source.calls.thread, [`${VIDEO_A.bvid}:8901`, `${VIDEO_A.bvid}:8902`], '网络错误后不再读后续楼')
+  assert.equal(result.skipCounts['read-error'], 1)
+  assert.deepEqual(result.examined.perVideo, [
+    { bvid: VIDEO_A.bvid, title: VIDEO_A.title, target: 20, read: 2, status: 'error' },
+  ])
+})
+
 test('每视频覆盖状态：读满 ok、实读不足 short、无可见热评 empty、楼尾不完整 incomplete', async () => {
   const video = (kind) => ({ bvid: `BV1st${kind}`, aid: 9000, title: `状态${kind}`, tags: ['玩机器'] })
   const [okVideo, incompleteVideo, shortVideo, emptyVideo] = ['ok', 'incomplete', 'short', 'empty'].map(video)
