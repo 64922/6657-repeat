@@ -192,6 +192,7 @@ test('最新候选优先：跨视频选末句最新的一栋', async () => {
   })
   const { result } = await runRoundFor({ source, judge })
   assert.equal(result.outcome, 'would')
+  assert.equal(result.picks.length, 1, '配置未设 roundLimit 时默认每轮 1 栋')
   assert.equal(result.chosen.bvid, VIDEO_B.bvid)
   assert.equal(result.chosen.rootId, '6001')
   assert.equal(result.chosen.text, '新梗')
