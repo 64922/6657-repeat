@@ -239,6 +239,30 @@ test('nextDueAt 用完成时读到的最新间隔，支持运行中修改设置'
   assert.equal(state.auto.nextDueAt, NOW + 2 * HOUR)
 })
 
+test('自动轮运行中关闭自动跟楼：轮次结束后计划保持为空', async () => {
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const config = { ...CONFIG }
+  const state = emptyState()
+  state.auto.enabledAt = NOW - HOUR
+  const runRound = fakeRunRound(async () => {
+    await gate
+    return resultOf({ mode: 'auto', outcome: 'none' })
+  })
+  const { engine } = harness({ config, state, runRound })
+
+  assert.equal(engine.start('auto').started, true)
+  config.autoEnabled = false
+  await engine.syncConfig({ before: CONFIG, after: config })
+  assert.equal(state.auto.nextDueAt, null)
+
+  release()
+  await until(() => state.running === null, '自动轮结束')
+  // 轮次收尾不能把用户在运行中关闭的计划又写回来。
+  assert.equal(state.auto.nextDueAt, null)
+  assert.equal(state.auto.lastCheckStartedAt, NOW)
+})
+
 test('单飞：运行中再启动任何模式都只返回运行快照，不并发第二轮', async () => {
   let release
   const gate = new Promise((resolve) => { release = resolve })
