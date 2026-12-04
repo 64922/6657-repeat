@@ -59,7 +59,7 @@ test('apply：没有 settings/configEditor 时仍加载，status 标记不可写
   assert.doesNotThrow(() => apply(ctx, Config({})))
   await new Promise((resolve) => setTimeout(resolve, 0))
   assert.equal(tools.length, 2)
-  assert.equal(registered.length, 7)
+  assert.equal(registered.length, 8)
 
   const statusRoute = registered.find((route) => route.path === '/api/6657-repeat/status')
   const view = await (await statusRoute.fetch(new Request(`${API}/status`))).json()
@@ -149,6 +149,7 @@ test('apply 装配：最小假 ctx 下注册工具/路由/自带设置页，状�
   assert.deepEqual(registered.map((route) => route.path).sort(), [
     '/api/6657-repeat/config',
     '/api/6657-repeat/diagnostics',
+    '/api/6657-repeat/judge/sample',
     '/api/6657-repeat/login/poll',
     '/api/6657-repeat/login/start',
     '/api/6657-repeat/resume',

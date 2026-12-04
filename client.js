@@ -100,6 +100,9 @@ window.__ModuleLoader__.load({
 [data-rp-label]{font-size:14px;line-height:20px;}
 [data-rp-desc]{margin-top:4px;color:var(--dsw-alias-label-secondary,#5b6068);font-size:12px;line-height:18px;}
 [data-rp-inline]{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+/* 二选一（判读模型来源）：原生 radio 保证键盘可达，标签只补排版。 */
+[data-rp-choice]{display:inline-flex;align-items:center;gap:6px;font-size:13px;line-height:18px;cursor:pointer;}
+[data-rp-choice] input{accent-color:var(--dsw-alias-brand-primary,#4c8dff);margin:0;}
 [data-rp-input]{box-sizing:border-box;width:120px;padding:6px 8px;border-radius:6px;font:inherit;font-size:13px;color:inherit;background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.08));border:1px solid var(--dsw-alias-border-l2,#0002);}
 [data-rp-input][data-wide]{width:280px;max-width:100%;}
 [data-rp-textarea]{box-sizing:border-box;width:100%;min-height:200px;padding:8px;border-radius:6px;font:inherit;font-size:12px;line-height:18px;color:inherit;background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.08));border:1px solid var(--dsw-alias-border-l2,#0002);}
@@ -413,7 +416,7 @@ window.__ModuleLoader__.load({
       const form = useNumberForm(cfg, ['lookbackHours'], 'search', patch)
       const rootsTarget = ROOT_TARGETS.includes(Number(cfg.rootsTarget)) ? Number(cfg.rootsTarget) : 20
       return h(React.Fragment, null,
-        h(ModelSection, { st }),
+        h(ModelSection, { st, patch }),
         h(Section, { title: '每视频读取范围' },
           h(Row, {
             label: '每视频热门主楼读取目标',
@@ -679,17 +682,145 @@ window.__ModuleLoader__.load({
         loginMsg ? h('p', { 'data-rp-msg': '', 'data-tone': tone || undefined }, loginMsg) : null,
         loginMsg && tone === 'warn' ? h(Button, { onClick: startLogin, disabled: busy || credentialsMissing }, '重新生成') : null)
     }
-    function ModelSection({ st }) {
+    // ===== 检索与判读页：判读模型块（#13） =====
+    const MODEL_SOURCE_TEXT = {
+      follow: '跟随 DSH',
+      fixed: '固定',
+      fallback: '跟随 DSH 的回退路由',
+      none: '无可用路由',
+    }
+    /** 实际组合一行：provider / model + 来源；不可用时必须把原因说清（#13 验收）。 */
+    function modelActualText(model) {
+      const value = model || {}
+      const combo = value.provider && value.model ? value.provider + ' / ' + value.model : '没有可用的模型路由'
+      const source = MODEL_SOURCE_TEXT[value.source] || '未知来源'
+      const head = '实际组合：' + combo + '（来源：' + source + '）'
+      if (value.available) return head
+      const why = value.error && value.error.message ? value.error.message : '模型不可用'
+      return head + ' · 不可用：' + why
+    }
+    /** 样例试判结果：与 /judge/sample 的成功/失败形状一一对应。 */
+    function SampleResult({ result }) {
+      if (!result) return null
+      if (!result.ok) {
+        return h('p', { 'data-rp-msg': '', 'data-tone': 'warn' }, '样例试判失败：' + (result.error || '未知原因'))
+      }
+      const decision = result.decision || {}
+      const combo = result.model || {}
+      const comboText = combo.provider && combo.model
+        ? combo.provider + ' / ' + combo.model
+        : '未知'
+      const lines = [
+        '判断：' + (decision.follow ? '可以跟' : '跳过')
+          + (decision.commonReaction ? '（常见反应，需三人连续复读）' : ''),
+        '理由：' + (decision.reason || '—'),
+        evidenceText(decision.evidence),
+        '试判组合：' + comboText + '（来源：' + (MODEL_SOURCE_TEXT[combo.source] || '未知来源') + '）',
+      ].filter(Boolean)
+      return h('div', { 'data-rp-item': '' },
+        h('div', { 'data-rp-text': '' }, '样例：' + ((result.sample && result.sample.title) || '—')),
+        lines.map((line, index) => h('div', { key: 'sample-' + index, 'data-rp-desc': '' }, line)))
+    }
+    function ModelSection({ st, patch }) {
+      const cfg = st.config || {}
       const model = st.model || {}
+      const savedMode = cfg.judgeModelMode === 'fixed' ? 'fixed' : 'follow'
+      // 模式与固定字段先留在本地：固定模式要求提供方和模型一起保存（后端跨字段校验），
+      // 只点一下单选项不能先落一个「fixed 但没填模型」的配置。
+      const [mode, setMode] = React.useState(null)
+      const [provider, setProvider] = React.useState(null)
+      const [modelId, setModelId] = React.useState(null)
+      const [sample, setSample] = React.useState(null)
+      const [busy, setBusy] = React.useState(false)
+      const current = mode === null ? savedMode : mode
+      const providerValue = provider === null ? String(cfg.judgeProvider || '') : provider
+      const modelValue = modelId === null ? String(cfg.judgeModel || '') : modelId
+      const chooseFollow = () => {
+        setMode('follow')
+        if (savedMode !== 'follow') patch({ judgeModelMode: 'follow' }, '判读模型来源', 'search')
+      }
+      const chooseFixed = () => setMode('fixed')
+      const saveFixed = () => patch({
+        judgeModelMode: 'fixed',
+        judgeProvider: providerValue.trim(),
+        judgeModel: modelValue.trim(),
+      }, '固定判读模型', 'search')
+      const runSample = async () => {
+        setBusy(true)
+        setSample(null)
+        try {
+          const result = await jpost('/judge/sample', {})
+          setSample(result || { ok: false, error: '没有返回结果' })
+        } catch (error) {
+          setSample({ ok: false, error: String(error && error.message ? error.message : error) })
+        } finally {
+          setBusy(false)
+        }
+      }
+      // 不可用时把解析原因原样展示：用户要照着它去改固定模型或换回跟随。
+      const actual = modelActualText(model)
       const signedIn = model.signedIn === true
-      return h(Section, { title: '模型' },
+      const signedInText = savedMode === 'follow'
+        ? (signedIn ? '；DSH 账号已登录' : '；未检测到 DSH 的 DeepSeek 登录态')
+        : ''
+      return h(Section, { title: '判读模型' },
         h(Row, {
-          label: model.provider && model.model ? model.provider + ' / ' + model.model : '没有可用的模型路由',
-          desc: signedIn
-            ? '使用 DSH 已登录的 DeepSeek，无需在本插件里填写模型凭证。'
-            : '当前未检测到 DSH 的 DeepSeek 登录态；请先到 DSH 的账号设置登录，或让管理员配置 API key 路由。',
+          label: '模型来源',
+          desc: '跟随 DSH：使用 DSH 当前的提供方与模型；固定：始终使用下面填写的提供方与模型，解析不到就暂停判读、不发送。',
         },
-          h(Badge, { text: signedIn ? '已登录' : '未登录', tone: signedIn ? 'good' : 'warn' })))
+          h('div', { 'data-rp-inline': '', role: 'radiogroup', 'aria-label': '判读模型来源' },
+            h('label', { 'data-rp-choice': '' },
+              h('input', {
+                type: 'radio',
+                name: 'rp-judge-mode',
+                value: 'follow',
+                checked: current === 'follow',
+                onChange: chooseFollow,
+              }),
+              '跟随 DSH'),
+            h('label', { 'data-rp-choice': '' },
+              h('input', {
+                type: 'radio',
+                name: 'rp-judge-mode',
+                value: 'fixed',
+                checked: current === 'fixed',
+                onChange: chooseFixed,
+              }),
+              '固定模型'))),
+        current === 'fixed' ? h(Row, {
+          label: '固定提供方与模型',
+          desc: '要能在 DSH 当前可用路由里解析到；保存后样例试判与真实轮次都用这份组合。',
+        },
+          h('div', { 'data-rp-inline': '' },
+            h('input', {
+              'data-rp-input': '',
+              'data-wide': '',
+              type: 'text',
+              placeholder: '提供方，如 deepseek-account',
+              value: providerValue,
+              onChange: e => setProvider(e.target.value),
+            }),
+            h('input', {
+              'data-rp-input': '',
+              'data-wide': '',
+              type: 'text',
+              placeholder: '模型，如 deepseek-flash',
+              value: modelValue,
+              onChange: e => setModelId(e.target.value),
+            }),
+            h(Button, { primary: true, onClick: saveFixed }, '保存'))) : null,
+        h(Row, {
+          label: '实际组合',
+          desc: actual + signedInText,
+        },
+          h(Badge, {
+            text: model.available ? (MODEL_SOURCE_TEXT[model.source] || '可用') : '不可用',
+            tone: model.available ? 'good' : 'warn',
+          })),
+        h('div', { 'data-rp-inline': '' },
+          h(Button, { disabled: busy, onClick: runSample }, busy ? '试判中…' : '样例试判'),
+          h('span', { 'data-rp-desc': '' }, '用内置样例调用一次判读；不读 B 站、不发评论、不改设置。')),
+        h(SampleResult, { result: sample }))
     }
     function EnvironmentSection({ st, patch, msg }) {
       const cfg = st.config || {}
@@ -906,7 +1037,7 @@ window.__ModuleLoader__.load({
       inject: ['slots'],
       apply,
       // 离线渲染测试入口：纯展示组件与纯函数，不含业务状态。
-      __test: { fmtTime, nextCheckText, mismatchGuide, ResultsSection, RulesSection, SettingsShell, RunTab, SearchTab, QuotaTab, AccountTab, TAB_ITEMS },
+      __test: { fmtTime, nextCheckText, mismatchGuide, ResultsSection, RulesSection, SettingsShell, RunTab, SearchTab, QuotaTab, AccountTab, ModelSection, SampleResult, modelActualText, TAB_ITEMS },
     }
   },
 })

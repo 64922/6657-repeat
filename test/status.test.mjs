@@ -18,7 +18,13 @@ function fakeCtx() {
       if (name === 'agentDefaultModel') return { currentSelection: () => ({ provider: 'deepseek-account', model: 'deepseek-flash' }) }
       return undefined
     },
-    llm: { listProviders: () => [{ id: 'deepseek-account' }, { id: 'deepseek-official' }] },
+    llm: {
+      listProviders: () => [{ id: 'deepseek-account' }, { id: 'deepseek-official' }],
+      listModels: async (provider) => [
+        { provider, id: 'deepseek-flash' },
+        { provider, id: 'deepseek-reasoner' },
+      ],
+    },
   }
 }
 
@@ -125,8 +131,10 @@ test('/status 覆盖 ARCH §6 的全部字段并给出实际额度', async () =>
   assert.deepEqual(view.model, {
     provider: 'deepseek-account',
     model: 'deepseek-flash',
+    source: 'follow',
+    available: true,
+    error: null,
     signedIn: true,
-    source: 'account',
   })
   assert.deepEqual(view.running, running)
   assert.deepEqual(view.schedule, {
@@ -272,4 +280,44 @@ test('engine.status 抛错时 running 退回 null，不影响其余字段', asyn
   const view = await status()
   assert.equal(view.running, null)
   assert.equal(view.ok, true)
+})
+
+test('固定模式：status.model 用解析结果（source=fixed），不写配置字面值冒充可用', async () => {
+  const { status } = makeStatus({
+    config: {
+      ...CONFIG,
+      judgeModelMode: 'fixed',
+      judgeProvider: 'deepseek-official',
+      judgeModel: 'deepseek-reasoner',
+    },
+  })
+  const view = await status()
+  assert.deepEqual(view.model, {
+    provider: 'deepseek-official',
+    model: 'deepseek-reasoner',
+    source: 'fixed',
+    available: true,
+    error: null,
+    signedIn: true,
+  })
+  assert.equal(view.config.judgeModelMode, 'fixed')
+})
+
+test('固定模型解析不到时 status.model 不可用并带原因，供设置页展示', async () => {
+  const { status } = makeStatus({
+    config: {
+      ...CONFIG,
+      judgeModelMode: 'fixed',
+      judgeProvider: 'deepseek-extra',
+      judgeModel: 'deepseek-reasoner',
+    },
+  })
+  const view = await status()
+  assert.equal(view.model.available, false)
+  assert.equal(view.model.source, 'fixed')
+  assert.equal(view.model.provider, 'deepseek-extra')
+  assert.equal(view.model.error.code, 'MODEL_UNAVAILABLE')
+  assert.match(view.model.error.message, /deepseek-extra/)
+  // 配置仍是用户选的那份：页面据此显示「固定」与实际组合。
+  assert.equal(view.config.judgeProvider, 'deepseek-extra')
 })
