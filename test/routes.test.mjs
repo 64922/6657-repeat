@@ -385,7 +385,6 @@ test('GET /session-scope：match 语义（大小写/斜杠/无 scope 视为 matc
   const noScope = makeDeps({ getSessionScope: scopeOf('') })
   assert.deepEqual((await request(noScope.routes, '/api/6657-repeat/session-scope?session=S-9')).body, {
     ok: true,
-    session: 'S-9',
     scope: '',
     workspace: { path: 'E:/other', name: '工作区乙' },
     match: true,

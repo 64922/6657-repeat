@@ -360,10 +360,9 @@ test('session-scope match：无 scope 恒匹配；有 scope 按规范化路径�
   ]
 
   // 没配 recordsWorkspace ⇒ 不按工作区限制，任何会话都匹配（前端据此不注册视图，见契约 §9）。
-  // workspace 仍如实返回会话当前所在工作区，便于诊断；匹配只看 match。
+  // workspace 仍如实返回会话当前所在工作区，便于诊断；session 不属于消费方字段，不下发。
   assert.deepEqual(sessionScope({ scope: '', session: 'S-9', workspaces }), {
     ok: true,
-    session: 'S-9',
     scope: '',
     workspace: { path: 'E:/other', name: '工作区乙' },
     match: true,
