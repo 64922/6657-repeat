@@ -1,6 +1,6 @@
 {
   "name": "dsh-6657-repeat",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "description": "在 DSH 设置里扫码绑定 B 站账号，按规则检查玩机器相关视频的楼中楼并自动跟楼。",
@@ -18,6 +18,7 @@
     "lib",
     "locale",
     "docs",
+    "GLOSSARY.md",
     "icon.svg",
     "cordis.patch.yml"
   ],
