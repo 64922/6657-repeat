@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import Schema from '@deepseek-ai/schemastery'
 import { findCandidate } from './lib/candidate.mjs'
-import { modelSelectionError, normalizeSettings, validatePatch } from './lib/config.mjs'
+import { DEFAULTS, modelSelectionError, normalizeSettings, validatePatch } from './lib/config.mjs'
 import { createEngine } from './lib/engine.mjs'
 import { createDiagnostics } from './lib/diagnostics.mjs'
 import { pluginHome, readJson, writeJsonAtomic } from './lib/home.mjs'
@@ -46,23 +46,23 @@ const positiveSetting = (value, label) => Schema.natural().min(1).default(value)
  * 不写 `.max()`：schema 校验失败会让整条插件不激活，范围由 lib/config.mjs 的 validatePatch 保证。
  */
 export const Config = Schema.object({
-  autoEnabled: Schema.boolean().default(false).description('启用自动跟楼').extra('volatile', true),
-  intervalHours: positiveSetting(6, '自动检查间隔（小时）'),
-  dailyLimit: positiveSetting(3, '滚动 24 小时内最多成功跟楼数'),
-  lookbackHours: positiveSetting(72, '楼尾回看窗口（小时）'),
-  dshHome: Schema.string().default('').description('DSH 数据目录（空 = 自动检测；非空必须是绝对路径）')
+  autoEnabled: Schema.boolean().default(DEFAULTS.autoEnabled).description('启用自动跟楼').extra('volatile', true),
+  intervalHours: positiveSetting(DEFAULTS.intervalHours, '自动检查间隔（小时）'),
+  dailyLimit: positiveSetting(DEFAULTS.dailyLimit, '滚动 24 小时内最多成功跟楼数'),
+  lookbackHours: positiveSetting(DEFAULTS.lookbackHours, '楼尾回看窗口（小时）'),
+  dshHome: Schema.string().default(DEFAULTS.dshHome).description('DSH 数据目录（空 = 自动检测；非空必须是绝对路径）')
     .extra('volatile', true),
   // 公开版新增字段（契约 §2）。schema 只声明默认值与类型，范围由 lib/config.mjs 保证：
   // 这里写 .max() 之类会让旧版本手改的 YAML 直接拒绝激活整个插件。
-  roundLimit: Schema.natural().min(1).default(1).description('每轮最多跟楼栋数（1-3）')
+  roundLimit: Schema.natural().min(1).default(DEFAULTS.roundLimit).description('每轮最多跟楼栋数（1-3）')
     .extra('volatile', true),
-  rootsTarget: Schema.natural().min(1).default(20).description('每视频热门主楼读取目标（10/20/40）')
+  rootsTarget: Schema.natural().min(1).default(DEFAULTS.rootsTarget).description('每视频热门主楼读取目标（10/20/40）')
     .extra('volatile', true),
-  judgeModelMode: Schema.string().default('follow').description('判读模型：follow 跟随 DSH，fixed 固定')
+  judgeModelMode: Schema.string().default(DEFAULTS.judgeModelMode).description('判读模型：follow 跟随 DSH，fixed 固定')
     .extra('volatile', true),
-  judgeProvider: Schema.string().default('').description('固定判读模型的提供方').extra('volatile', true),
-  judgeModel: Schema.string().default('').description('固定判读模型的模型 id').extra('volatile', true),
-  recordsWorkspace: Schema.string().default('').description('展示跟楼记录的工作区绝对路径（空 = 不注册视图）')
+  judgeProvider: Schema.string().default(DEFAULTS.judgeProvider).description('固定判读模型的提供方').extra('volatile', true),
+  judgeModel: Schema.string().default(DEFAULTS.judgeModel).description('固定判读模型的模型 id').extra('volatile', true),
+  recordsWorkspace: Schema.string().default(DEFAULTS.recordsWorkspace).description('展示跟楼记录的工作区绝对路径（空 = 不注册视图）')
     .extra('volatile', true),
 }).description('自动跟楼规则：默认每轮最多跟 1 栋。')
 

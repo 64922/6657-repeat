@@ -7,6 +7,7 @@ import {
   DEFAULTS,
   modelSelectionError,
   normalizeSettings,
+  numberSettingOf,
   ruleLines,
   validatePatch,
 } from '../lib/config.mjs'
@@ -80,6 +81,15 @@ test('normalizeSettings 丢弃非法值，回落到默认（含非正整数、�
 test('normalizeSettings 读取抛错的引用按缺省处理，不让配置读取炸掉装配', () => {
   const throwing = { get: () => { throw new Error('bad ref') } }
   assert.deepEqual(normalizeSettings({ intervalHours: throwing, dshHome: throwing }), DEFAULTS)
+})
+
+test('numberSettingOf 统一数字配置读法：解引用，坏值回退 DEFAULTS', () => {
+  assert.equal(numberSettingOf(ref(12), DEFAULTS.intervalHours), 12)
+  assert.equal(numberSettingOf(48, DEFAULTS.lookbackHours), 48)
+  assert.equal(numberSettingOf(undefined, DEFAULTS.dailyLimit), DEFAULTS.dailyLimit)
+  assert.equal(numberSettingOf('坏值', DEFAULTS.rootsTarget), DEFAULTS.rootsTarget)
+  // 引用读取抛错时同样回退，不能因一层坏引用让轮次复核失败。
+  assert.equal(numberSettingOf({ get: () => { throw new Error('bad ref') } }, DEFAULTS.rootsTarget), DEFAULTS.rootsTarget)
 })
 
 test('validatePatch 接受正整数、布尔与绝对目录', () => {
