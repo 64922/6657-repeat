@@ -7,6 +7,7 @@ import {
   emptyState,
   isExcluded,
   markConfirmed,
+  markFailed,
   markPending,
   markReleased,
   markSent,
@@ -271,6 +272,23 @@ test('markConfirmed 缺 at 时退回 pending 的 attemptedAt；未知 pending �
   const before = structuredClone(state)
   markConfirmed(state, { ...cell('404'), rpid: '1000' })
   assert.deepEqual(state, before)
+})
+
+test('markFailed 释放名额但记 failed，与 24 小时未确认的 released 区分', () => {
+  const state = emptyState()
+  markPending(state, { ...cell('42'), attemptedAt: NOW - 2 * HOUR, text: '原句' })
+  markFailed(state, { ...cell('42'), at: NOW })
+  assert.deepEqual(state.pending, [])
+  assert.equal(quotaOf(state, NOW, 3).remaining, 3)
+  assert.deepEqual(state.attempted, [{ bvid: 'BV1test', rootId: '42', at: NOW, outcome: 'failed' }])
+  assert.equal(isExcluded(state, cell('42')), true)
+
+  // 同一栋楼的状态迁移只保留最新一条：failed 不会和后续的 released 并存。
+  markPending(state, { ...cell('42'), attemptedAt: NOW - HOUR, text: '原句' })
+  markReleased(state, { ...cell('42'), at: NOW - HOUR })
+  assert.deepEqual(state.attempted.filter((item) => item.rootId === '42'), [
+    { bvid: 'BV1test', rootId: '42', at: NOW - HOUR, outcome: 'released' },
+  ])
 })
 
 test('successes 只保留最近 100 条（prune）', () => {

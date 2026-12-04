@@ -104,7 +104,7 @@ function statusSt(overrides = {}) {
       enabled: true, enabledAt: NOW - HOUR, lastCheckStartedAt: NOW - HOUR,
       nextDueAt: NOW + 5 * HOUR, firstRun: false, paused: null, waitUntil: null,
     },
-    quota: { limit: 3, used: 1, pending: 0, remaining: 2, windowHours: 24 },
+    quota: { limit: 3, used: 1, pending: 0, remaining: 2, roundCap: 2, windowHours: 24 },
     results: {},
     errors: [],
     credentials: { service: 'ok', recordPresent: true, legacyFilePresent: false },
@@ -192,13 +192,22 @@ test('关闭自动跟楼：只保留只读试跑，不出现立即运行并跟�
   assert.equal(out.includes('立即运行并跟楼'), false, '关闭时不能有公开运行入口')
 })
 
-test('本轮上限取每轮上限与剩余额度较小者；额度用尽显示 0 栋', async () => {
+test('本轮上限由宿主算好：客户端只显示 /status.quota.roundCap', async () => {
   const { __test } = await loadClient()
-  const capped = statusSt({ quota: { limit: 3, used: 2, pending: 0, remaining: 1, windowHours: 24 } })
+  const capped = statusSt({ quota: { limit: 3, used: 2, pending: 0, remaining: 1, roundCap: 1, windowHours: 24 } })
   assert.match(text(__test.RunTab({ st: capped, patch: () => {}, optim: {}, msg: null, refresh: () => {} })), /本轮最多跟 1 栋/)
 
-  const exhausted = statusSt({ quota: { limit: 3, used: 3, pending: 0, remaining: 0, windowHours: 24 } })
+  const exhausted = statusSt({ quota: { limit: 3, used: 3, pending: 0, remaining: 0, roundCap: 0, windowHours: 24 } })
   assert.match(text(__test.RunTab({ st: exhausted, patch: () => {}, optim: {}, msg: null, refresh: () => {} })), /本轮最多跟 0 栋/)
+
+  // 即使配置的每轮上限与剩余额度都更大，也以宿主下发的 roundCap 为准：客户端不重算 min()。
+  const hostAuthoritative = statusSt({
+    config: { ...statusSt().config, roundLimit: 3 },
+    quota: { limit: 5, used: 0, pending: 0, remaining: 5, roundCap: 1, windowHours: 24 },
+  })
+  const out = text(__test.RunTab({ st: hostAuthoritative, patch: () => {}, optim: {}, msg: null, refresh: () => {} }))
+  assert.match(out, /本轮最多跟 1 栋/)
+  assert.equal(out.includes('本轮最多跟 3 栋'), false)
 
   // 运行中的自动轮也展示同一上限。
   const running = statusSt({ running: { mode: 'auto', startedAt: NOW, progress: null, maySend: true } })
@@ -238,6 +247,31 @@ test('检索与判读页：每视频热门主楼读取目标可选 10/20/40 并�
   assert.equal(choices[0].props['data-primary'], undefined)
   choices[2].props.onClick()
   assert.deepEqual(calls, [{ body: { rootsTarget: 40 }, what: '每视频主楼读取目标', tab: 'search' }])
+})
+
+test('数字设置只做输入序列化：保存交给宿主校验，客户端不再本地拦截', async () => {
+  const { __test } = await loadClient()
+  const calls = []
+  const tree = __test.QuotaTab({
+    st: statusSt(), patch: (body, what, tab) => calls.push({ body, what, tab }), msg: null,
+  })
+  const save = find(tree, node => node.props && node.props['data-rp-btn'] !== undefined && text(node).trim() === '保存')
+  assert.equal(save.length, 1)
+  save[0].props.onClick()
+  assert.deepEqual(calls, [{ body: { intervalHours: 6, dailyLimit: 3 }, what: '运行参数', tab: 'quota' }])
+
+  // 非法输入也由宿主 POST /config 判定并返回错误文本；客户端不再渲染本地校验错误行。
+  const invalidCalls = []
+  const invalidTree = __test.QuotaTab({
+    st: statusSt({ config: { ...statusSt().config, intervalHours: '坏值' } }),
+    patch: (body, what, tab) => invalidCalls.push({ body, what, tab }),
+    msg: null,
+  })
+  const invalidSave = find(invalidTree, node => node.props && node.props['data-rp-btn'] !== undefined && text(node).trim() === '保存')
+  invalidSave[0].props.onClick()
+  assert.equal(invalidCalls.length, 1, '客户端不拦截，交给宿主校验')
+  assert.equal(Number.isNaN(invalidCalls[0].body.intervalHours), true)
+  assert.equal(text(invalidTree).includes('必须是正整数'), false, '提示只来自 /config 返回文本')
 })
 
 test('跟楼与额度页：检查间隔、滚动额度与保存按钮同页', async () => {

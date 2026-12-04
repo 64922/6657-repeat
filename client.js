@@ -101,27 +101,14 @@ window.__ModuleLoader__.load({
       unknown: '待确认',
       failed: '未发送',
     }
-    // 跟楼记录（契约 §9）：筛选、轮次模式、候选状态与 13 个普通未命中原因的页面文案。
-    // 顺序与 lib/records.mjs 的 SKIP_KEYS 一致；页面只翻译宿主算好的计数，不重复判定。
+    // 跟楼记录（契约 §9）：筛选、轮次模式与候选状态的页面文案。
+    // 13 个未命中原因的键与中文由宿主 /status.skipLabels 下发（lib/coverage.mjs 单一来源），
+    // 客户端不再维护键表；记录视图只按宿主标签翻译宿主算好的计数。
     const RECORD_FILTERS = [['all', '全部'], ['candidate', '候选'], ['sent', '已发送'], ['pending', '待确认']]
     const RECORD_MODE_TEXT = { auto: '自动检查', readonly: '只读试跑' }
     const RECORD_STATUS_TEXT = { candidate: '候选', sent: '已发送', pending: '待确认', failed: '失败', skipped: '跳过' }
-    const SKIP_TEXT = {
-      incomplete: '楼尾不完整',
-      'tail-too-old': '楼尾超出回看窗口',
-      'same-author': '同人连续回复',
-      'text-differs': '楼尾原文不同',
-      'common-reaction': '常见反应证据不足',
-      'account-participated': '专用账号已参与',
-      'already-attempted': '已发送或待确认',
-      mention: '提及了他人',
-      'model-skip': '模型跳过',
-      quota: '剩余额度不足',
-      'round-limit': '超出每轮上限',
-      'read-error': '读取失败',
-      'no-roots': '没有读到主楼',
-    }
-    const SKIP_KEYS = Object.keys(SKIP_TEXT)
+    /** /status.skipLabels 的进程内缓存：会话视图没有设置页轮询，挂载时取一次即可。 */
+    let hostSkipLabels = []
 
     const CSS = `
 [data-rp-page]{display:flex;flex-direction:column;gap:12px;max-width:720px;color:var(--dsw-alias-label-primary,inherit);}
@@ -299,39 +286,25 @@ window.__ModuleLoader__.load({
     /**
      * 数字设置项的本地草稿与提交。
      * 为什么草稿留在本地：/status 每 5 秒轮询一次，直接受控会把正在输入的值冲掉。
+     * 这里只把输入字符串序列化成 number；是否为合法正整数由宿主 POST /config 判定，
+     * 客户端只显示返回的错误文本，不做校验与额度计算（ADR 0004）。
      */
     function useNumberForm(cfg, keys, tab, patch) {
-      const [draft, setDraft] = React.useState(null)
-      const [error, setError] = React.useState('')
-      React.useEffect(() => {
-        if (draft !== null) return
-        const next = {}
-        for (const key of keys) next[key] = String(cfg[key] ?? '')
-        setDraft(next)
-      }, [cfg, draft, keys])
-      const check = (key) => {
-        const value = Number(draft ? draft[key] : '')
-        if (!Number.isSafeInteger(value) || value <= 0) {
-          setError(NUMBER_FIELDS[key].label + '必须是正整数')
-          return null
-        }
-        setError('')
-        return value
-      }
+      const [draft, setDraft] = React.useState(() => {
+        const initial = {}
+        for (const key of keys) initial[key] = String(cfg[key] ?? '')
+        return initial
+      })
+      const valueOf = (key) => Number(draft ? draft[key] : '')
       const saveOne = (key) => {
-        const value = check(key)
-        if (value !== null) patch({ [key]: value }, NUMBER_FIELDS[key].label, tab)
+        patch({ [key]: valueOf(key) }, NUMBER_FIELDS[key].label, tab)
       }
       const saveAll = () => {
         const body = {}
-        for (const key of keys) {
-          const value = check(key)
-          if (value === null) return
-          body[key] = value
-        }
+        for (const key of keys) body[key] = valueOf(key)
         patch(body, '运行参数', tab)
       }
-      return { draft, setDraft, error, saveOne, saveAll }
+      return { draft, setDraft, saveOne, saveAll }
     }
 
     /** null = 还没读到；[] = 读到了空。轮询在运行中加速到 2 秒。 */
@@ -345,7 +318,12 @@ window.__ModuleLoader__.load({
           try {
             const data = await jget('/status')
             if (!alive) return
-            if (data && data.ok) { setSt(data); setFails(0) } else setFails(n => n + 1)
+            if (data && data.ok) {
+              // 未命中标签随 /status 一起缓存，记录视图不用再单独请求一次。
+              if (Array.isArray(data.skipLabels)) hostSkipLabels = data.skipLabels
+              setSt(data)
+              setFails(0)
+            } else setFails(n => n + 1)
           } catch {
             if (alive) setFails(n => n + 1)
           }
@@ -422,11 +400,10 @@ window.__ModuleLoader__.load({
         }
       }
       const progress = running && running.progress
-      // 本轮上限 = 每轮上限与剩余滚动额度的较小者；运行中也按同一口径提示。
+      // 本轮上限由宿主算好（/status.quota.roundCap = min(每轮上限, 剩余额度)）：
+      // 客户端只显示，不重复计算额度或上限（ADR 0004）。
       const quota = st.quota || {}
-      const roundLimit = Number(cfg.roundLimit) > 0 ? Number(cfg.roundLimit) : 1
-      const remaining = Number.isFinite(Number(quota.remaining)) ? Number(quota.remaining) : roundLimit
-      const roundCap = Math.max(0, Math.min(roundLimit, remaining))
+      const roundCap = Number(quota.roundCap) || 0
       const hint = '专用账号 ' + (account.bound && account.bound.nickname ? account.bound.nickname : (account.bound ? 'UID ' + account.bound.uid : '未绑定'))
         + ' · 滚动 24 小时最多成功跟 ' + (cfg.dailyLimit || 0) + ' 栋 · 开启后按间隔检查'
       return h(React.Fragment, null,
@@ -488,8 +465,7 @@ window.__ModuleLoader__.load({
           },
             h('div', { 'data-rp-inline': '' },
               h(NumberField, { form, fieldKey: 'lookbackHours' }),
-              h(Button, { primary: true, onClick: form.saveAll }, '保存'))),
-          form.error ? h('p', { 'data-rp-msg': '', 'data-tone': 'warn' }, form.error) : null),
+              h(Button, { primary: true, onClick: form.saveAll }, '保存')))),
         h(Msg, { msg }),
         h(RulesSection, { st }))
     }
@@ -499,11 +475,13 @@ window.__ModuleLoader__.load({
       const cfg = st.config || {}
       const quota = st.quota || {}
       const form = useNumberForm(cfg, ['intervalHours', 'dailyLimit'], 'quota', patch)
-      const limit = Number(quota.limit != null ? quota.limit : cfg.dailyLimit) || 0
+      // 额度与本轮上限都是宿主算好的只读结果：这里只格式化显示，不再回算 remaining/roundCap。
+      const limit = Number(quota.limit) || 0
       const used = Number(quota.used) || 0
       const pending = Number(quota.pending) || 0
-      const remaining = Number.isFinite(Number(quota.remaining)) ? Number(quota.remaining) : Math.max(0, limit - used)
-      // 每轮上限只认 1–3；非法值按默认 1 显示，与宿主 normalizeSettings 口径一致。
+      const remaining = Number(quota.remaining) || 0
+      const roundCap = Number(quota.roundCap) || 0
+      // 每轮上限只认 1–3；config 来自宿主 normalizeSettings，正常路径已经是合法值。
       const roundLimit = [1, 2, 3].includes(Number(cfg.roundLimit)) ? Number(cfg.roundLimit) : 1
       return h(Section, { title: '跟楼与额度' },
         h(Row, {
@@ -513,7 +491,7 @@ window.__ModuleLoader__.load({
           h(Badge, { text: '剩余 ' + remaining, tone: remaining > 0 ? 'good' : 'warn' })),
         h(Row, {
           label: '每轮跟楼上限',
-          desc: '一轮自动检查最多跟几栋不同主楼，默认 1 栋；实际仍受剩余额度约束（当前最多 ' + Math.min(roundLimit, Math.max(0, remaining)) + ' 栋）。',
+          desc: '一轮自动检查最多跟几栋不同主楼，默认 1 栋；实际仍受剩余额度约束（当前本轮最多 ' + roundCap + ' 栋）。',
         },
           h('div', { 'data-rp-inline': '' },
             [1, 2, 3].map((value) => h(Button, {
@@ -530,7 +508,6 @@ window.__ModuleLoader__.load({
             h(NumberField, { form, fieldKey: 'intervalHours' }),
             h(NumberField, { form, fieldKey: 'dailyLimit' }),
             h(Button, { primary: true, onClick: form.saveAll }, '保存'))),
-        form.error ? h('p', { 'data-rp-msg': '', 'data-tone': 'warn' }, form.error) : null,
         h(Msg, { msg }),
         h('p', { 'data-rp-note': '' }, '完整判定规则见「检索与判读」页的规则摘要。'))
     }
@@ -997,16 +974,9 @@ window.__ModuleLoader__.load({
         if (evidenceText(trial.chosen.evidence)) trialBody.push(h('div', { key: 'proof', 'data-rp-desc': '' }, evidenceText(trial.chosen.evidence)))
       }
       if (trial) {
+        // 只渲染宿主当前形状（toResultView 保证 evaluated/notSelected 等字段存在）；
+        // 旧结果的字段补全属于 lib/state.mjs 的迁移职责，客户端不做兼容回退。
         trialBody.push(...picksRows(trial, 'trial'), ...notSelectedRows(trial, 'trial'))
-        // 旧版本存下的结果没有 evaluated；那时才回退到 modelSkipped 兼容展示，避免与新结果重复。
-        const legacySkipped = Array.isArray(trial.evaluated) ? [] : trial.modelSkipped
-        for (const item of (Array.isArray(legacySkipped) ? legacySkipped.slice(0, 3) : [])) {
-          trialBody.push(h('div', { key: 'skip-' + item.rootId, 'data-rp-item': '' },
-            h('div', { 'data-rp-text': '' }, '被模型跳过：' + (item.text || '')),
-            h('div', { 'data-rp-desc': '' }, '原楼：', h(ExtLink, { href: item.link }, item.link)),
-            h('div', { 'data-rp-desc': '' }, '理由：' + (item.reason || '')),
-            evidenceText(item.evidence) ? h('div', { 'data-rp-desc': '' }, evidenceText(item.evidence)) : null))
-        }
       }
       return h(Section, { title: '最近结果' },
         h('div', { 'data-rp-item': '' }, h('div', { 'data-rp-label': '' }, '最近自动检查'), autoBody),
@@ -1030,13 +1000,14 @@ window.__ModuleLoader__.load({
     function recordFilterLabel(filter) {
       return (RECORD_FILTERS.find(([key]) => key === filter) || RECORD_FILTERS[0])[1]
     }
-    /** 普通未命中按契约 §5 的 13 个键翻译成中文计数；只显示真实发生的原因。 */
-    function skipCountsText(counts) {
+    /** 普通未命中按宿主下发的 13 键标签翻译成中文计数；只显示真实发生的原因。 */
+    function skipCountsText(counts, labels) {
       const source = counts && typeof counts === 'object' ? counts : {}
-      return SKIP_KEYS
-        .map((key) => [key, Number(source[key]) || 0])
-        .filter(([, value]) => value > 0)
-        .map(([key, value]) => SKIP_TEXT[key] + ' ' + value)
+      const list = Array.isArray(labels) ? labels : []
+      return list
+        .map((item) => [item && item.key, Number(source[item && item.key]) || 0, item && item.label])
+        .filter(([key, value]) => key && value > 0)
+        .map(([, value, label]) => label + ' ' + value)
         .join(' · ')
     }
 
@@ -1062,7 +1033,7 @@ window.__ModuleLoader__.load({
     }
 
     /** 单轮：折叠头（模式/时间/结果/实查/原因/错误）+ 展开后的未命中计数、回执、按视频分组候选。 */
-    function RecordRound({ round, filter, expanded, onToggle }) {
+    function RecordRound({ round, filter, expanded, onToggle, skipLabels }) {
       const examined = round.examined || {}
       const groups = Array.isArray(round.groups) ? round.groups : []
       const groupRows = []
@@ -1096,7 +1067,7 @@ window.__ModuleLoader__.load({
         round.reason ? h('div', { 'data-rp-desc': '' }, round.reason) : null,
         round.error ? h('div', { 'data-rp-desc': '' }, errorText(round.error)) : null,
         expanded ? h('div', { 'data-rp-record-body': '' },
-          h('div', { 'data-rp-desc': '' }, '普通未命中：' + (skipCountsText(round.skipCounts) || '无')),
+          h('div', { 'data-rp-desc': '' }, '普通未命中：' + (skipCountsText(round.skipCounts, skipLabels) || '无')),
           sendsRows(round, 'record-' + round.id),
           notSelectedRows(round, 'record-' + round.id),
           groupRows.length > 0 ? groupRows : h('p', { 'data-rp-note': '' }, '本轮没有判读过的候选楼。')) : null)
@@ -1106,7 +1077,7 @@ window.__ModuleLoader__.load({
      * 记录视图（受控组件）：/records 已按新到旧返回，默认展开第一条。
      * expandedId 为 null 表示「跟随最新」；空串表示用户把全部轮次都收起了。
      */
-    function RecordsView({ rounds, total, filter = 'all', expandedId = null, onFilter = () => {}, onToggle = () => {} }) {
+    function RecordsView({ rounds, total, filter = 'all', expandedId = null, onFilter = () => {}, onToggle = () => {}, skipLabels }) {
       const list = Array.isArray(rounds) ? rounds : []
       if (list.length === 0) {
         return h('p', { 'data-rp-note': '' }, '还没有跟楼记录：先在「运行」页点一次只读试跑，或等一次自动检查完成后，这里会按轮次展示候选、跳过与发送结果。')
@@ -1127,11 +1098,12 @@ window.__ModuleLoader__.load({
           filter,
           expanded: round.id === expanded,
           onToggle,
+          skipLabels,
         })))
     }
 
     /** 记录数据的状态壳：加载中 / 读取失败 / 空记录都有可读文案。 */
-    function RecordsPanel({ state, filter, expandedId, onFilter, onToggle, onRetry }) {
+    function RecordsPanel({ state, filter, expandedId, onFilter, onToggle, onRetry, skipLabels }) {
       const current = state || {}
       if (current.error) {
         return h('div', { 'data-rp-item': '' },
@@ -1147,12 +1119,12 @@ window.__ModuleLoader__.load({
         expandedId,
         onFilter,
         onToggle,
+        skipLabels,
       })
     }
 
     /** 读 /records?limit=50；enabled=false 时等用户点开再拉（设置页内联不白耗一个请求）。 */
-    function useRecords(enabled) {
-      const [state, setState] = React.useState({ loading: false, error: '', data: null })
+    function useRecords(enabled) {      const [state, setState] = React.useState({ loading: false, error: '', data: null })
       const load = () => {
         setState((old) => ({ loading: true, error: '', data: old && old.data ? old.data : null }))
         jget('/records?limit=50')
@@ -1179,9 +1151,32 @@ window.__ModuleLoader__.load({
       return [state, load]
     }
 
+    /**
+     * 宿主下发的未命中标签（契约 §10）：设置页由 /status 轮询顺带缓存；
+     * 会话视图没有轮询，缓存为空时取一次 /status，失败就先按原始键展示，不阻塞记录加载。
+     */
+    function useSkipLabels(enabled = true) {
+      const [labels, setLabels] = React.useState(hostSkipLabels)
+      React.useEffect(() => {
+        if (!enabled || hostSkipLabels.length > 0) return
+        jget('/status')
+          .then((data) => {
+            if (data && data.ok === true && Array.isArray(data.skipLabels)) {
+              hostSkipLabels = data.skipLabels
+              setLabels(hostSkipLabels)
+            }
+          })
+          .catch(() => {
+            // 标签只是展示增强；读取失败时记录本身仍然可用。
+          })
+      }, [enabled])
+      return labels
+    }
+
     /** 会话视图「跟楼记录」页签：读同一份 /records 数据。 */
     function RecordsTab() {
       const [state, reload] = useRecords(true)
+      const skipLabels = useSkipLabels()
       const [filter, setFilter] = React.useState('all')
       const [expandedId, setExpandedId] = React.useState(null)
       return h('div', { 'data-rp-page': '' },
@@ -1191,20 +1186,24 @@ window.__ModuleLoader__.load({
           state,
           filter,
           expandedId,
+          skipLabels,
           onFilter: setFilter,
           onToggle: (id, active) => setExpandedId(active ? '' : id),
           onRetry: reload,
         }))
     }
 
-    /** 运行页底部：展示工作区选择 + 内联记录入口（页签数量不变）。 */
+    /** 运行页底部：展示工作区选择/手填 + 内联记录入口（页签数量不变）。 */
     function RecordsSection({ st, patch }) {
       const cfg = st.config || {}
+      const skipLabels = Array.isArray(st.skipLabels) ? st.skipLabels : []
       const saved = typeof cfg.recordsWorkspace === 'string' ? cfg.recordsWorkspace : ''
       const [workspaces, setWorkspaces] = React.useState([])
       const [open, setOpen] = React.useState(false)
       const [filter, setFilter] = React.useState('all')
       const [expandedId, setExpandedId] = React.useState(null)
+      // 手填路径的本地草稿；宿主配置变化（下拉选择或别处保存）后回到已保存值。
+      const [manual, setManual] = React.useState(saved)
       const [state, reload] = useRecords(open)
       React.useEffect(() => {
         jget('/workspaces')
@@ -1215,6 +1214,7 @@ window.__ModuleLoader__.load({
             // 取不到工作区列表时仍可留空/保留手填路径，记录本身照常能看。
           })
       }, [])
+      React.useEffect(() => setManual(saved), [saved])
       const options = workspaces.slice()
       // 保存的路径可能来自手填或别的机器：下拉里补一项，避免 select 显示成别的值。
       if (saved && !options.some((item) => item.path === saved)) options.unshift({ path: saved, name: saved })
@@ -1222,11 +1222,20 @@ window.__ModuleLoader__.load({
         // 保存成功后 patch 内部会 bumpScope：隐藏探针立刻按新工作区重查，不等 15 秒轮询。
         patch({ recordsWorkspace: event.target.value }, '跟楼记录工作区', 'run')
       }
+      /**
+       * 手填路径与下拉是同一个设置项：都走 POST /config 的 recordsWorkspace，
+       * 绝对路径/空串由宿主校验，客户端只提交并显示错误文本（/workspaces 取不到时仍可用）。
+       */
+      const commitManual = (event) => {
+        const target = event && event.target
+        const value = target && typeof target.value === 'string' ? target.value : manual
+        patch({ recordsWorkspace: value.trim() }, '跟楼记录工作区', 'run')
+      }
       const toggleOpen = () => setOpen((value) => !value)
       return h(Section, { title: '跟楼记录' },
         h(Row, {
           label: '展示工作区',
-          desc: '选一个工作区后，该工作区会话顶部会出现「跟楼记录」标签；留空则不注册会话标签，仍可在这里查看全部历史。',
+          desc: '选一个工作区或手填它的绝对路径后，该工作区会话顶部会出现「跟楼记录」标签；留空则不注册会话标签，仍可在这里查看全部历史。',
         },
           h('div', { 'data-rp-inline': '' },
             h('select', {
@@ -1238,11 +1247,28 @@ window.__ModuleLoader__.load({
             },
               h('option', { value: '' }, '不注册会话标签（仅设置页查看）'),
               options.map((item) => h('option', { key: 'workspace-' + item.path, value: item.path }, item.name || item.path))),
+            h('input', {
+              type: 'text',
+              'data-rp-input': '',
+              'data-wide': '',
+              'aria-label': '跟楼记录工作区绝对路径',
+              placeholder: '或手填绝对路径，留空 = 不注册标签',
+              value: manual,
+              onChange: (event) => setManual(event.target.value),
+              onBlur: commitManual,
+              onKeyDown: (event) => {
+                if (event.key !== 'Enter') return
+                event.preventDefault?.()
+                commitManual(event)
+              },
+            }),
+            h(Button, { onClick: commitManual }, '保存路径'),
             h(Button, { onClick: toggleOpen }, open ? '收起跟楼记录' : '查看跟楼记录'))),
         open ? h(RecordsPanel, {
           state,
           filter,
           expandedId,
+          skipLabels,
           onFilter: setFilter,
           onToggle: (id, active) => setExpandedId(active ? '' : id),
           onRetry: reload,
@@ -1349,11 +1375,13 @@ window.__ModuleLoader__.load({
       //    conversation.view 是 list 槽，壳子会给每个注册项画标签，**没有按会话隐藏的开关**。
       //    所以往每个会话都渲染的 composer 左边栏塞一个隐藏探针拿 sessionId，
       //    让宿主（GET /session-scope）回答「这个会话在不在设置的工作区里」：
-      //      是 ⇒ 注册「跟楼记录」；不是 ⇒ 立刻撤销。recordsWorkspace 留空时同样不注册。
+      //      是 ⇒ 注册「跟楼记录」；不是 ⇒ 撤销。recordsWorkspace 留空时同样不注册。
+      //    多标签/多窗口会同时挂着多个探针，因此用「处于目标工作区的 sessionId 集合」记账：
+      //    集合非空才注册、清空才撤销；单个探针卸载只移除自己，不能覆盖别的会话的状态。
       try {
+        const inScopeSessions = new Set()
         let viewOff = null
         let viewSlotReady = false
-        let lastInScope = false
         const dropView = () => {
           if (!viewOff) return
           try { viewOff() } catch { /* 已经撤过了 */ }
@@ -1371,10 +1399,24 @@ window.__ModuleLoader__.load({
             }, () => h(RecordsTab))
           } catch { viewOff = null }
         }
+        /** 集合是注册/撤销的唯一依据：还有别的会话匹配时不能因为一个探针的变化撤掉标签。 */
+        const syncView = () => {
+          if (inScopeSessions.size === 0) { dropView(); return }
+          ensureView()
+        }
+        const markInScope = (sid) => {
+          if (!sid) return
+          inScopeSessions.add(sid)
+          syncView()
+        }
+        const markOutOfScope = (sid) => {
+          inScopeSessions.delete(sid)
+          syncView()
+        }
         // 槽位就绪之前 register 会被拒；inject 的回调就是「槽位已经在了」的信号。
         slots.inject('conversation.view', () => {
           viewSlotReady = true
-          if (lastInScope) ensureView()   // 探针比槽位先跑完时补一次
+          if (inScopeSessions.size > 0) ensureView()   // 探针比槽位先跑完时补一次
           return () => { viewSlotReady = false; dropView() }
         })
         const ScopeProbe = ({ sessionId }) => {
@@ -1393,15 +1435,15 @@ window.__ModuleLoader__.load({
           React.useEffect(() => {
             const sid = String(sessionId || '')
             // 拿不到 sessionId（槽位没给 / 老版本）：不注册标签，避免在没有工作区概念时乱显示。
-            if (!sid) { lastInScope = false; dropView(); return () => {} }
+            if (!sid) return () => {}
             const hit = scopeCache.get(sid)
             if (hit && Date.now() - hit.at < SCOPE_TTL) {
-              lastInScope = hit.match
-              if (hit.match) ensureView(); else dropView()
-              return () => {}
+              if (hit.match) markInScope(sid); else markOutOfScope(sid)
+              // 探针卸载（切到别的会话/别的面板）只移除自己；别的会话仍匹配时标签继续存在。
+              return () => markOutOfScope(sid)
             }
-            // 没缓存 / 缓存过期：先收起来（宁可晚一帧出现，也别让标签在别的会话上闪），再问宿主。
-            dropView()
+            // 没缓存 / 缓存过期：先把本会话移出集合（宁可晚一帧出现，也别让标签落错会话），再问宿主。
+            markOutOfScope(sid)
             let alive = true
             jget('/session-scope?session=' + encodeURIComponent(sid))
               .then((result) => {
@@ -1409,19 +1451,14 @@ window.__ModuleLoader__.load({
                 // 宿主正常应答才算数；scope 为空表示设置里没选展示工作区，此时也不注册标签
                 // （契约 §9：recordsWorkspace 非空且会话在该工作区里才显示）。
                 const match = Boolean(result && result.ok === true && result.scope && result.match)
-                lastInScope = match
                 scopeCache.set(sid, { match, at: Date.now() })
-                if (match) ensureView(); else dropView()
+                if (match) markInScope(sid); else markOutOfScope(sid)
               })
               .catch(() => {
-                if (!alive) return
-                lastInScope = false
-                dropView()
+                if (alive) markOutOfScope(sid)
               })
-            return () => { alive = false }
+            return () => { alive = false; markOutOfScope(sid) }
           }, [sessionId, nonce])
-          // 探针卸载（切到没有会话的首页/别的面板）⇒ 把标签收起来。
-          React.useEffect(() => () => { dropView() }, [])
           return h('span', { 'data-rp-scope-probe': '', style: { display: 'none' } })
         }
         slots.inject('conversation.input.left', () => slots.register({

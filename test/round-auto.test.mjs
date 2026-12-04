@@ -438,7 +438,7 @@ test('发送中被取消：pending 已落盘后抛出 AbortError，重启可恢�
   assert.deepEqual(events, ['persist', 'persist'])
 })
 
-test('回执 failed：释放名额并记 released，outcome none 且 reason 带错误码', async () => {
+test('回执 failed：释放名额并记 failed，outcome none 且 reason 带错误码', async () => {
   const sendError = { kind: 'rate-limit', code: -509, message: '请求过于频繁', at: NOW, retryAfterMs: 2000 }
   const receipt = { status: 'failed', error: sendError }
   const source = makeSource({ roots: [hotRoot('5001', '这波走位像开挂')], threads: normalThreads() })
@@ -457,7 +457,7 @@ test('回执 failed：释放名额并记 released，outcome none 且 reason 带�
   assert.equal(state.successes.filter((item) => item.rootId === '5001').length, 0)
   assert.deepEqual(
     state.attempted.filter((item) => item.rootId === '5001'),
-    [{ bvid: VIDEO.bvid, rootId: '5001', at: NOW, outcome: 'released' }],
+    [{ bvid: VIDEO.bvid, rootId: '5001', at: NOW, outcome: 'failed' }],
   )
   assert.equal(quotaOf(state, NOW, 3).remaining, 3)
 })
