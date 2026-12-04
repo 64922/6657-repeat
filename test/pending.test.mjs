@@ -278,6 +278,63 @@ test('maintain 单飞：并发调用只跑一次，第二次直接返回 skipped
   assert.equal(calls, 1)
 })
 
+test('回读失败（风控）在 24 小时内不得提前释放，待确认仍占额度', async () => {
+  const attemptedAt = NOW - 23 * HOUR
+  const state = makeState([{ attemptedAt, expiresAt: NOW + HOUR }])
+  const client = makeClient(() => ({
+    ok: false,
+    error: { kind: 'rate-limit', code: -412, message: '请求被拦截', at: NOW },
+  }))
+  const { engine } = makeEngine(state, { maintainPending: maintainWith(client) })
+  const summary = await engine.maintain(NOW)
+
+  assert.equal(summary.errors.length, 1)
+  assert.equal(summary.errors[0].code, -412)
+  assert.equal(summary.released.length, 0)
+  assert.equal(state.pending.length, 1)
+  assert.equal(state.successes.length, 0)
+  assert.equal(quotaOf(state, NOW, 3).pending, 1)
+  assert.equal(quotaOf(state, NOW, 3).remaining, 2)
+})
+
+test('到期但回读失败：不凭失败写成功，按到期释放名额且该楼继续排除', async () => {
+  const attemptedAt = NOW - 25 * HOUR
+  const state = makeState([{ attemptedAt, expiresAt: NOW - HOUR }])
+  const client = makeClient(() => ({
+    ok: false,
+    error: { kind: 'unknown', code: 'NETWORK', message: '网络错误', at: NOW },
+  }))
+  const { engine } = makeEngine(state, { maintainPending: maintainWith(client) })
+  const summary = await engine.maintain(NOW)
+
+  assert.equal(summary.errors.length, 1)
+  assert.equal(summary.confirmed.length, 0)
+  // 释放来自到期规则（engine 的 prune），不是把「读取失败」当成「没发出去」。
+  assert.equal(summary.released.length, 0)
+  assert.equal(state.pending.length, 0)
+  assert.deepEqual(state.attempted, [{ bvid: BVID, rootId: ROOT_ID, at: attemptedAt, outcome: 'released' }])
+  assert.equal(state.successes.length, 0)
+  assert.equal(quotaOf(state, NOW, 3).remaining, 3)
+  assert.equal(isExcluded(state, { bvid: BVID, rootId: ROOT_ID }), true)
+})
+
+test('文本必须完全一致：多一个空格或换个标点都不算确认成功', async () => {
+  const state = makeState()
+  const client = makeClient(() => ({
+    ok: true,
+    complete: true,
+    replies: [
+      rawReply({ rpid: '9201', message: `${TEXT} ` }),
+      rawReply({ rpid: '9202', message: TEXT.replace('！', '!') }),
+    ],
+  }))
+  const { result } = await callResolve({ state, client })
+
+  assert.equal(result.confirmed.length, 0)
+  assert.equal(state.pending.length, 1)
+  assert.equal(state.successes.length, 0)
+})
+
 test('重启：从 state.json 回读 pending 后仍能确认，同楼保持排除（不会再次发送）', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'repeat-pending-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
