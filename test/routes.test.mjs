@@ -3,10 +3,32 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { appendRoundRecord, readRecords, sessionScope } from '../lib/records.mjs'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createRoutes } from '../lib/routes.mjs'
 
 const BASE = 'http://127.0.0.1:53416'
 const API = `${BASE}/api/6657-repeat`
+const NOW = Date.parse('2026-12-04T12:00:00.000Z')
+const HOUR = 3600_000
+
+function roundOf(startedAt) {
+  return {
+    mode: 'readonly',
+    startedAt,
+    finishedAt: startedAt + 1000,
+    outcome: 'none',
+    reason: '未发现合格楼',
+    examined: { videos: 1, roots: 0, threads: 0, candidates: 0, perVideo: [] },
+    evaluated: [],
+    picks: [],
+    sends: [],
+    notSelected: [],
+    skipCounts: { 'no-roots': 1 },
+  }
+}
 
 function makeDeps(overrides = {}) {
   const calls = {
@@ -18,6 +40,9 @@ function makeDeps(overrides = {}) {
     loginPoll: [],
     getDiagnostics: 0,
     judgeSample: 0,
+    getRecords: [],
+    getWorkspaces: 0,
+    getSessionScope: [],
   }
   const deps = {
     getStatus: async () => { calls.getStatus += 1; return { ok: true, now: 1, marker: 'status' } },
@@ -39,6 +64,19 @@ function makeDeps(overrides = {}) {
         decision: { follow: true, commonReaction: false, reason: '接梗', evidence: ['样例回复乙'] },
         model: { provider: 'deepseek-official', model: 'deepseek-flash', source: 'fixed' },
       }
+    },
+    // 跟楼记录（#20）：测试里用真实 records 模块的读取/匹配，路由只做参数解析与透传。
+    getRecords: async (limit) => {
+      calls.getRecords.push(limit)
+      return { total: 0, rounds: [] }
+    },
+    getWorkspaces: async () => {
+      calls.getWorkspaces += 1
+      return [{ path: 'D:\\6657-repeat', name: '工作区甲' }]
+    },
+    getSessionScope: async (session) => {
+      calls.getSessionScope.push(session)
+      return sessionScope({ scope: 'D:\\6657-repeat', session, workspaces: [] })
     },
     login: {
       async start() { calls.loginStart += 1; return { key: 'KEY', svg: '<svg/>', url: 'https://example.invalid', expiresAt: 123 } },
@@ -70,7 +108,7 @@ async function request(routes, path, { method = 'GET', body } = {}) {
 test('路由表形状：全部在 /api/6657-repeat 下，buffered，方法受限', () => {
   const { routes } = makeDeps()
   assert.ok(Array.isArray(routes))
-  assert.equal(routes.length, 8)
+  assert.equal(routes.length, 11)
   const expected = [
     ['/api/6657-repeat/status', ['GET']],
     ['/api/6657-repeat/config', ['POST']],
@@ -78,6 +116,9 @@ test('路由表形状：全部在 /api/6657-repeat 下，buffered，方法受限
     ['/api/6657-repeat/resume', ['POST']],
     ['/api/6657-repeat/login/start', ['POST']],
     ['/api/6657-repeat/login/poll', ['GET']],
+    ['/api/6657-repeat/records', ['GET']],
+    ['/api/6657-repeat/workspaces', ['GET']],
+    ['/api/6657-repeat/session-scope', ['GET']],
     ['/api/6657-repeat/diagnostics', ['GET']],
     ['/api/6657-repeat/judge/sample', ['POST']],
   ]
@@ -293,4 +334,71 @@ test('POST /judge/sample 用的是内置样例：请求体不参与，空体与�
   assert.deepEqual(withBody.body, empty.body)
   assert.equal(withBody.body.sample.root, '样例主楼')
   assert.equal(calls.judgeSample, 2)
+})
+
+test('GET /records：新到旧、limit 缺省 20 并收敛到 1–50（边界不报错）', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'repeat-routes-records-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'records.json')
+  // 55 轮写入后文件只保留最近 50 轮；最新的开始时间最大。
+  for (let index = 0; index < 55; index += 1) appendRoundRecord(file, roundOf(NOW + index * HOUR))
+  const { routes } = makeDeps({ getRecords: (limit) => readRecords(file, { limit }) })
+
+  const defaulted = await request(routes, '/api/6657-repeat/records')
+  assert.equal(defaulted.response.status, 200)
+  assert.equal(defaulted.body.ok, true)
+  assert.equal(defaulted.body.total, 50)
+  assert.equal(defaulted.body.rounds.length, 20, '缺省 limit=20')
+  assert.equal(defaulted.body.rounds[0].startedAt, NOW + 54 * HOUR, '新到旧排序')
+  assert.equal(defaulted.body.rounds[0].id, `${NOW + 54 * HOUR}-readonly`)
+
+  const one = await request(routes, '/api/6657-repeat/records?limit=1')
+  assert.equal(one.body.rounds.length, 1)
+  assert.equal(one.body.rounds[0].startedAt, NOW + 54 * HOUR)
+
+  // 越界与非法值收敛到边界，不返回 400：limit 只影响展示条数。
+  assert.equal((await request(routes, '/api/6657-repeat/records?limit=0')).body.rounds.length, 1)
+  assert.equal((await request(routes, '/api/6657-repeat/records?limit=-3')).body.rounds.length, 1)
+  assert.equal((await request(routes, '/api/6657-repeat/records?limit=51')).body.rounds.length, 50)
+  assert.equal((await request(routes, '/api/6657-repeat/records?limit=abc')).body.rounds.length, 20)
+})
+
+test('GET /workspaces：透传宿主工作区列表；取不到（空数组）也可读', async () => {
+  const { routes, calls } = makeDeps()
+  const { response, body } = await request(routes, '/api/6657-repeat/workspaces')
+  assert.equal(response.status, 200)
+  assert.deepEqual(body, { ok: true, workspaces: [{ path: 'D:\\6657-repeat', name: '工作区甲' }] })
+  assert.equal(calls.getWorkspaces, 1)
+
+  const empty = makeDeps({ getWorkspaces: async () => [] })
+  assert.deepEqual((await request(empty.routes, '/api/6657-repeat/workspaces')).body, { ok: true, workspaces: [] })
+})
+
+test('GET /session-scope：match 语义（大小写/斜杠/无 scope 视为 match）', async () => {
+  const workspaces = [
+    { path: 'D:\\6657-Repeat\\', title: '工作区甲', sessionIds: ['S-1'] },
+    { path: 'E:/other', title: '工作区乙', sessionIds: ['S-9'] },
+  ]
+  const scopeOf = (scope) => (session) => sessionScope({ scope, session, workspaces })
+
+  // 未配置工作区：不限制会话（match=true 表示“没有不匹配”，前端仍会因 scope 为空不注册视图）。
+  const noScope = makeDeps({ getSessionScope: scopeOf('') })
+  assert.deepEqual((await request(noScope.routes, '/api/6657-repeat/session-scope?session=S-9')).body, {
+    ok: true,
+    session: 'S-9',
+    scope: '',
+    workspace: { path: 'E:/other', name: '工作区乙' },
+    match: true,
+  })
+
+  // 配置了工作区：同路径不同大小写/斜杠仍命中。
+  const scoped = makeDeps({ getSessionScope: scopeOf('d:/6657-repeat') })
+  const hit = await request(scoped.routes, '/api/6657-repeat/session-scope?session=S-1')
+  assert.equal(hit.body.match, true)
+  assert.deepEqual(hit.body.workspace, { path: 'D:\\6657-Repeat\\', name: '工作区甲' })
+  assert.equal(hit.body.scope, 'd:/6657-repeat')
+
+  // 别的会话 / 缺 session 参数：不匹配；缺 session 时也不能因此报错。
+  assert.equal((await request(scoped.routes, '/api/6657-repeat/session-scope?session=S-9')).body.match, false)
+  assert.equal((await request(scoped.routes, '/api/6657-repeat/session-scope')).body.match, false)
 })

@@ -40,6 +40,7 @@ function makeStatus({
   now = () => NOW,
   credentials = { service: 'ok', recordPresent: true, legacyFilePresent: false },
   diagnosticsChecks,
+  recordsInfo = () => ({ total: 0, latestId: null, latestAt: null }),
 } = {}) {
   const loginCalls = { verifyCached: 0, status: 0, credentialsInfo: 0 }
   const fakeLogin = login ?? {
@@ -74,6 +75,7 @@ function makeStatus({
     errors,
     now,
     diagnostics,
+    recordsInfo,
   })
   return { status, loginCalls, state, reportCalls }
 }
@@ -157,6 +159,8 @@ test('/status 覆盖 ARCH §6 的全部字段并给出实际额度', async () =>
   // 凭据服务与诊断（契约 §10）：设置页据此显示服务状态与自检清单。
   assert.deepEqual(view.credentials, { service: 'ok', recordPresent: true, legacyFilePresent: false })
   assert.deepEqual(view.diagnostics, { host: HOST, checks: CHECKS })
+  // 跟楼记录摘要（契约 §10）：没有记录时给零值，页面不用判 undefined。
+  assert.deepEqual(view.records, { total: 0, latestId: null, latestAt: null })
   assert.equal(loginCalls.verifyCached, 1)
   assert.equal(loginCalls.status, 1)
   assert.equal(loginCalls.credentialsInfo, 1)
@@ -280,6 +284,18 @@ test('engine.status 抛错时 running 退回 null，不影响其余字段', asyn
   const view = await status()
   assert.equal(view.running, null)
   assert.equal(view.ok, true)
+})
+
+test('跟楼记录摘要：/status 透出总数与最新一轮；读取失败不阻塞状态页', async () => {
+  const recordsInfo = () => ({ total: 3, latestId: `${NOW}-auto`, latestAt: NOW - HOUR })
+  const { status } = makeStatus({ recordsInfo })
+  const view = await status()
+  assert.deepEqual(view.records, { total: 3, latestId: `${NOW}-auto`, latestAt: NOW - HOUR })
+
+  const broken = makeStatus({ recordsInfo: () => { throw new Error('records.json 读取失败') } })
+  const fallback = await broken.status()
+  assert.equal(fallback.ok, true)
+  assert.deepEqual(fallback.records, { total: 0, latestId: null, latestAt: null })
 })
 
 test('固定模式：status.model 用解析结果（source=fixed），不写配置字面值冒充可用', async () => {

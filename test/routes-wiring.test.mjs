@@ -41,6 +41,10 @@ test('apply：没有 settings/configEditor 时仍加载，status 标记不可写
   const ctx = {
     get(name) {
       if (name === 'dshHomePath') return () => homeRoot
+      // 工作区服务：跟楼记录标签靠它判断会话所属工作区（#20）。
+      if (name === 'workspaceRegistry') {
+        return { list: () => [{ path: 'D:\\WorkSpace\\', title: '工作区甲', sessionIds: ['S-1'] }] }
+      }
       return undefined
     },
     inject(deps, callback) {
@@ -56,12 +60,27 @@ test('apply：没有 settings/configEditor 时仍加载，status 标记不可写
     fiber: {},
   }
 
-  assert.doesNotThrow(() => apply(ctx, Config({})))
+  assert.doesNotThrow(() => apply(ctx, Config({ recordsWorkspace: 'd:/workspace' })))
   await new Promise((resolve) => setTimeout(resolve, 0))
   assert.equal(tools.length, 2)
-  assert.equal(registered.length, 8)
+  assert.equal(registered.length, 11)
 
-  const statusRoute = registered.find((route) => route.path === '/api/6657-repeat/status')
+  const findRoute = (path) => registered.find((route) => route.path === path)
+  // 跟楼记录/工作区/会话范围三条路由在最小组合下也要可用。
+  const recordsView = await (await findRoute('/api/6657-repeat/records').fetch(new Request(`${API}/records`))).json()
+  assert.deepEqual(recordsView, { ok: true, total: 0, rounds: [] })
+  const workspacesView = await (await findRoute('/api/6657-repeat/workspaces').fetch(new Request(`${API}/workspaces`))).json()
+  assert.deepEqual(workspacesView, { ok: true, workspaces: [{ path: 'D:\\WorkSpace\\', name: '工作区甲' }] })
+  // 配置的工作区路径与宿主路径大小写/斜杠不同也算同一工作区：只有该工作区的会话 match=true。
+  const scopeRoute = findRoute('/api/6657-repeat/session-scope')
+  const scoped = await (await scopeRoute.fetch(new Request(`${API}/session-scope?session=S-1`))).json()
+  assert.equal(scoped.match, true)
+  assert.deepEqual(scoped.workspace, { path: 'D:\\WorkSpace\\', name: '工作区甲' })
+  assert.equal(scoped.scope, 'd:/workspace')
+  const outside = await (await scopeRoute.fetch(new Request(`${API}/session-scope?session=S-2`))).json()
+  assert.equal(outside.match, false)
+
+  const statusRoute = findRoute('/api/6657-repeat/status')
   const view = await (await statusRoute.fetch(new Request(`${API}/status`))).json()
   assert.equal(view.ok, true)
   assert.equal(view.settingsWritable, false)
@@ -152,9 +171,12 @@ test('apply 装配：最小假 ctx 下注册工具/路由/自带设置页，状�
     '/api/6657-repeat/judge/sample',
     '/api/6657-repeat/login/poll',
     '/api/6657-repeat/login/start',
+    '/api/6657-repeat/records',
     '/api/6657-repeat/resume',
     '/api/6657-repeat/run',
+    '/api/6657-repeat/session-scope',
     '/api/6657-repeat/status',
+    '/api/6657-repeat/workspaces',
   ])
   assert.equal(configureCalls.length, 1)
   assert.deepEqual(configureCalls[0].options, { auto: false })
@@ -444,6 +466,15 @@ test('apply：没有凭据服务时拒绝扫码绑定，自动轮暂停为 crede
   assert.match(saved.auto.paused.reason, /缺少凭据服务/)
   assert.equal(saved.results.lastAuto.outcome, 'error')
   assert.equal(saved.results.lastAuto.send, null, '没有发送任何内容')
+
+  // 登录失败轮次也要留下可追溯的跟楼记录（#20）：engine 在状态落盘后追加 records.json。
+  const recordsPath = join(homeRoot, '6657-repeat', 'records.json')
+  await until(() => existsSync(recordsPath), '跟楼记录落盘')
+  const records = JSON.parse(readFileSync(recordsPath, 'utf8'))
+  assert.equal(records.rounds.length, 1)
+  assert.equal(records.rounds[0].mode, 'auto')
+  assert.equal(records.rounds[0].outcome, 'error')
+  assert.deepEqual(records.rounds[0].sends, [])
 
   const runRoute = registered.find((route) => route.path === '/api/6657-repeat/run')
   const denied = await (await runRoute.fetch(new Request(`${API}/run`, {

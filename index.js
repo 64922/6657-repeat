@@ -17,6 +17,7 @@ import { createLogin } from './lib/login.mjs'
 import { resolveModel } from './lib/model.mjs'
 import { createBiliClient } from './lib/net.mjs'
 import { resolvePending } from './lib/pending.mjs'
+import { appendRoundRecord, readRecords, recordsFile, recordsSummary, sessionScope } from './lib/records.mjs'
 import { runRound } from './lib/round.mjs'
 import { createRoutes } from './lib/routes.mjs'
 import { createSend } from './lib/send.mjs'
@@ -139,6 +140,34 @@ export function apply(ctx, config = Config({})) {
     }
   }
 
+  // ---- 跟楼记录（#20，契约 §9）----
+  // 历史落独立文件；engine 只追加、status 只读摘要、路由按需读明细，三者共用同一个 path。
+  const recordsPath = recordsFile(home.dir)
+
+  /**
+   * 宿主工作区注册表。取不到/服务缺失时给空数组：设置页允许留空，客户端也不会据此
+   * 注册「跟楼记录」标签（宁可不显示，也别在别的会话上乱显示）。
+   */
+  const hostWorkspaces = () => {
+    try {
+      const list = service('workspaceRegistry')?.list?.()
+      return Array.isArray(list) ? list : []
+    } catch {
+      return []
+    }
+  }
+  /** /workspaces 只暴露 path/name；sessionIds 是宿主内部事实，不进页面响应。 */
+  const listWorkspaces = () => hostWorkspaces().map((workspace) => ({
+    path: String(workspace?.path ?? ''),
+    name: String(workspace?.name ?? workspace?.title ?? ''),
+  }))
+  const readRecordRounds = (limit) => readRecords(recordsPath, { limit })
+  const sessionScopeOf = (session) => sessionScope({
+    scope: getConfig().recordsWorkspace,
+    session,
+    workspaces: hostWorkspaces(),
+  })
+
   /**
    * 判读依赖的唯一装配点（#13）：真实轮次与样例试判都从这里拿 model + judge，
    * 保证「页面显示的组合」「样例试判」「真实轮次」用的是同一份解析结果。
@@ -182,7 +211,17 @@ export function apply(ctx, config = Config({})) {
     return { source, judge, send, verifyAccount }
   }
 
-  const engine = createEngine({ getConfig, state, persist, makeDeps, runRound, maintainPending, log })
+  const engine = createEngine({
+    getConfig,
+    state,
+    persist,
+    makeDeps,
+    runRound,
+    maintainPending,
+    // 记录追加失败由 engine 记 warn（不影响本轮结果），这里不重复兜错。
+    appendRecord: (result) => appendRoundRecord(recordsPath, result),
+    log,
+  })
 
   function settingsAccess() {
     let settings
@@ -296,6 +335,7 @@ export function apply(ctx, config = Config({})) {
     settingsInfo,
     errors: diagnostics,
     diagnostics: diagnosticsService,
+    recordsInfo: () => recordsSummary(recordsPath),
     now: () => Date.now(),
   })
 
@@ -425,6 +465,9 @@ export function apply(ctx, config = Config({})) {
       login: loginForRoutes,
       getDiagnostics,
       judgeSample,
+      getRecords: readRecordRounds,
+      getWorkspaces: listWorkspaces,
+      getSessionScope: sessionScopeOf,
     })
     const install = (scope) => {
       const connection = scope.connection
