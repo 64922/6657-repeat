@@ -230,7 +230,6 @@ test('ruleLines 用每轮跟楼上限生成额度短句', () => {
   assert.equal(text.includes('每轮最多 1 栋'), false)
 })
 
-
 test('pluginHome：配置覆盖优先，目录落在 <dshHome>/6657-repeat 并自动创建', () => {
   const root = mkdtempSync(join(tmpdir(), 'repeat-home-'))
   try {

@@ -232,7 +232,6 @@ test('只读试跑：runRound 收到 readonly，发送依赖零调用，只写 l
   assert.equal(state.auto.lastCheckStartedAt, null)
 })
 
-
 test('自动轮：按开始时间写入 lastCheckStartedAt/nextDueAt/lastOutcome，结果视图带 send', async () => {
   const runRound = fakeRunRound(() => resultOf({
     mode: 'auto',

@@ -109,7 +109,8 @@ test('首次开启显示「首次检查」，跑过之后显示「下次检查�
   assert.equal(paused.includes('首次检查：'), false)
 })
 
-test('等待已过去或关闭自动检查：回到真实下次检查/关闭文案', async () => {  const { __test } = await loadClient()
+test('等待已过去或关闭自动检查：回到真实下次检查/关闭文案', async () => {
+  const { __test } = await loadClient()
   const past = text(__test.ResultsSection({
     st: resultsSt({ nextDueAt: NOW + 6 * HOUR, waitUntil: NOW - HOUR }),
   }))

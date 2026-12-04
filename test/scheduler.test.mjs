@@ -410,4 +410,3 @@ test('state.normalizeState 容错读取 auto.notBefore：缺字段/坏值回 nul
   // 旧 state 的其余字段照旧可读。
   assert.equal(normalizeState({ auto: { lastCheckStartedAt: NOW, paused: { kind: 'login-expired', reason: 'x', at: 1 } } }).auto.paused.kind, 'login-expired')
 })
-
