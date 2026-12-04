@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createSend } from '../lib/send.mjs'
+import { createSend, isValidReplyId } from '../lib/send.mjs'
 
 const NOW = Date.parse('2026-12-03T12:00:00.000Z')
 const REPLY_ADD_URL = 'https://api.bilibili.com/x/v2/reply/add'
@@ -79,6 +79,58 @@ test('成功回执只有 rpid_str 时也取到回复 ID', async () => {
   const { send } = makeSend(client)
   const receipt = await send({ video: VIDEO, root: ROOT, text: MESSAGE })
   assert.deepEqual(receipt, { status: 'sent', rpid: '998877', at: NOW })
+})
+
+test('有效回复 ID：只认十进制正整数与安全正整数，0/负数/小数/非数字都无效', () => {
+  for (const value of ['1', '3043212039', 1, 3043212039, Number.MAX_SAFE_INTEGER]) {
+    assert.equal(isValidReplyId(value), true, `${JSON.stringify(value)} 应视为有效回复 ID`)
+  }
+  for (const value of [
+    undefined, null, '', '0', 0, '-1', -1, '1.5', 1.5, 'abc', ' 1', '1 ', 'rpid-1',
+    NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, true, {}, [],
+  ]) {
+    assert.equal(isValidReplyId(value), false, `${JSON.stringify(value)} 应视为无效回复 ID`)
+  }
+})
+
+test('成功回执缺 rpid：归为 unknown（请求可能已落库），绝不当作 sent', async () => {
+  for (const data of [{}, null, { rpid: undefined }]) {
+    const client = makeClient({ ok: true, code: 0, data })
+    const { send } = makeSend(client)
+    const receipt = await send({ video: VIDEO, root: ROOT, text: MESSAGE })
+
+    assert.equal(receipt.status, 'unknown')
+    assert.equal(receipt.at, NOW)
+    assert.equal(receipt.rpid, undefined, 'unknown 回执不得带回复 ID')
+    assert.equal(receipt.error.kind, 'unknown')
+    assert.equal(receipt.error.code, 'INVALID_RPID')
+    assert.equal(receipt.error.at, NOW)
+  }
+})
+
+test('成功回执 rpid 为 0、负数或非数字：一律 unknown，不能写成功释放名额', async () => {
+  const invalid = [{ rpid: 0 }, { rpid: '0' }, { rpid: -12 }, { rpid: '-12' }, { rpid: 'rpid-abc' }, { rpid: 0, rpid_str: '0' }]
+  for (const data of invalid) {
+    const client = makeClient({ ok: true, code: 0, data })
+    const { send } = makeSend(client)
+    const receipt = await send({ video: VIDEO, root: ROOT, text: MESSAGE })
+    assert.equal(receipt.status, 'unknown', `${JSON.stringify(data)} 必须按待确认处理`)
+    assert.equal(receipt.error.code, 'INVALID_RPID')
+  }
+})
+
+test('成功回执的 rpid 为字符串数字或数字：sent 且回复 ID 归一为有效字符串', async () => {
+  const cases = [
+    [{ rpid: '3043212039' }, '3043212039'],
+    [{ rpid: 998877 }, '998877'],
+  ]
+  for (const [data, expected] of cases) {
+    const client = makeClient({ ok: true, code: 0, data })
+    const { send } = makeSend(client)
+    const receipt = await send({ video: VIDEO, root: ROOT, text: MESSAGE })
+    assert.deepEqual(receipt, { status: 'sent', rpid: expected, at: NOW })
+    assert.equal(isValidReplyId(receipt.rpid), true)
+  }
 })
 
 test('超时与网络中断无法确认是否到达：记为 unknown，不当作明确失败', async () => {
