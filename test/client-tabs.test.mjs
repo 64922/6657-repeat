@@ -101,6 +101,13 @@ function statusSt(overrides = {}) {
     quota: { limit: 3, used: 1, pending: 0, remaining: 2, windowHours: 24 },
     results: {},
     errors: [],
+    credentials: { service: 'ok', recordPresent: true, legacyFilePresent: false },
+    diagnostics: {
+      host: { dsh: '0.2.2-rc.5', node: 'v24.15.0', electron: '39.0.0', platform: 'win32' },
+      checks: [
+        { id: 'credentials', label: '凭据服务', ok: true, detail: '凭据服务可用，已保存登录凭证' },
+      ],
+    },
     ...overrides,
   }
 }
@@ -204,6 +211,109 @@ test('账号与诊断页：扫码、运行环境与版本诊断同页', async ()
   assert.match(out, /0\.2\.0/)
   assert.equal(out.includes('立即检查'), false, '账号页不应混入运行操作')
   assert.equal(find(tree, node => node.props && node.props.type === 'text').length, 1, '数据目录输入框仍在')
+})
+
+test('账号与诊断页：展示昵称+UID、凭据服务、版本与自检清单，带复制按钮', async () => {
+  const { __test } = await loadClient()
+  const tree = __test.AccountTab({
+    st: statusSt({
+      account: { bound: { uid: 123456789, nickname: '测试专用号' }, status: 'ok', checkedAt: NOW },
+      diagnostics: {
+        host: { dsh: '0.2.2-rc.5', node: 'v24.15.0', electron: '39.0.0', platform: 'win32' },
+        checks: [
+          { id: 'credentials', label: '凭据服务', ok: true, detail: '凭据服务可用，已保存登录凭证' },
+          { id: 'settings', label: '设置服务', ok: false, detail: '只读：DSH 设置服务不可用' },
+        ],
+      },
+    }),
+    setSt: () => {}, patch: () => {}, msg: null, refresh: () => {},
+  })
+  const out = text(tree)
+
+  assert.match(out, /测试专用号/)
+  assert.match(out, /UID 123456789/)
+  assert.match(out, /凭据服务可用/)
+  assert.match(out, /0\.2\.2-rc\.5/)
+  assert.match(out, /Node/)
+  assert.match(out, /win32/)
+  assert.match(out, /自检/)
+  assert.match(out, /只读：DSH 设置服务不可用/)
+  assert.match(out, /复制脱敏诊断/)
+
+  const copy = find(tree, node => node.props && node.props['data-rp-btn'] !== undefined && text(node).includes('复制脱敏诊断'))
+  assert.equal(copy.length, 1)
+})
+
+test('缺少凭据服务：账号页给出原因与恢复指引，并禁用扫码登录', async () => {
+  const { __test } = await loadClient()
+  const tree = __test.AccountTab({
+    st: statusSt({
+      credentials: { service: 'missing', recordPresent: false, legacyFilePresent: false },
+      schedule: {
+        enabled: true,
+        lastCheckStartedAt: NOW - HOUR,
+        nextDueAt: NOW + 5 * HOUR,
+        paused: { kind: 'credentials', reason: 'DSH 缺少凭据服务，已暂停绑定与发送', at: NOW },
+        waitUntil: null,
+      },
+    }),
+    setSt: () => {}, patch: () => {}, msg: null, refresh: () => {},
+  })
+  const out = text(tree)
+
+  assert.match(out, /缺少凭据服务/)
+  assert.match(out, /桌面 profile/)
+  assert.match(out, /安装\/启用凭据服务|安装凭据服务/)
+  assert.match(out, /扫码绑定与自动发送已暂停/)
+
+  const loginButton = find(tree, node => node.props && node.props['data-rp-btn'] !== undefined
+    && text(node).includes('重新登录'))
+  assert.equal(loginButton.length, 1)
+  assert.equal(loginButton[0].props.disabled, true, '缺凭据服务时不能继续扫码绑定')
+})
+
+test('旧版明文凭据文件：账号页提示已停用并让用户删除后重新扫码', async () => {
+  const { __test } = await loadClient()
+  const out = text(__test.AccountTab({
+    st: statusSt({
+      credentials: { service: 'ok', recordPresent: false, legacyFilePresent: true },
+    }),
+    setSt: () => {}, patch: () => {}, msg: null, refresh: () => {},
+  }))
+  assert.match(out, /检测到旧版明文凭据文件，已停用，请删除后重新扫码/)
+  assert.match(out, /状态目录|数据目录/)
+})
+
+test('错号指引：说明用已绑定账号重新扫码，而不是只说“不一致”', async () => {
+  const { __test } = await loadClient()
+  const guide = __test.mismatchGuide({ uid: 123456789, nickname: '测试专用号' })
+  assert.match(guide, /当前扫码账号与已绑定账号不一致/)
+  assert.match(guide, /用已绑定账号/)
+  assert.match(guide, /重新扫码/)
+  assert.match(guide, /测试专用号/)
+  // 没有昵称时退回显示 UID，用户仍知道该扫哪个号。
+  const byUid = __test.mismatchGuide({ uid: 123456789, nickname: null })
+  assert.match(byUid, /UID 123456789/)
+
+  // 刷新页面后账号仍是 mismatch：页面同样要给出下一步，而不是只留一个红徽标。
+  const out = text(__test.AccountTab({
+    st: statusSt({
+      account: { bound: { uid: 123456789, nickname: '测试专用号' }, status: 'mismatch', checkedAt: NOW },
+    }),
+    setSt: () => {}, patch: () => {}, msg: null, refresh: () => {},
+  }))
+  assert.match(out, /用已绑定账号（测试专用号）重新扫码/)
+})
+
+test('暂停原因 credentials 在计划文案里有专属说法', async () => {
+  const { __test } = await loadClient()
+  const line = __test.nextCheckText({
+    enabled: true,
+    nextDueAt: NOW + HOUR,
+    waitUntil: null,
+    paused: { kind: 'credentials', reason: 'DSH 缺少凭据服务，已暂停绑定与发送', at: NOW },
+  }, NOW)
+  assert.equal(line, '下次检查：已暂停（缺少凭据服务）')
 })
 
 test('运行中的按钮保持禁用且文字可读', async () => {

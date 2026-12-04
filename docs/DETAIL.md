@@ -23,7 +23,7 @@
 - 状态与运行记录保存在 DSH 数据目录下的 `6657-repeat/state.json`（原子写）。
 - 数据目录默认自动检测，也可以在页面里手填绝对路径覆盖；覆盖值从下次启动 DSH 后生效。
 - 本插件不需要 Python，也不安装额外运行时；二维码由 Host 端的 `qrcode` 依赖生成 SVG。
-- B 站凭证优先保存到 DSH 的 credentials 服务，服务不可用时回退到 `6657-repeat/credential.json`。
+- B 站凭证只保存到 DSH 的 credentials 服务（键 `dsh-6657-repeat/bilibili`）；服务缺失时扫码绑定与发送都会暂停，不再回退明文文件（见 ADR 0005）。旧版遗留的 `6657-repeat/credential.json` 不会被读取，请删除后重新扫码。
 
 ## 限制
 

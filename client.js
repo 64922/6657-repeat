@@ -59,6 +59,7 @@ window.__ModuleLoader__.load({
       'login-expired': '登录已过期',
       'wrong-account': '扫码账号与绑定账号不一致',
       verification: '需要人工验证',
+      credentials: '缺少凭据服务',
     }
     // 页签只负责把已有分区按使用目的重新分组，不新增配置字段（#11）。
     const TAB_ITEMS = [
@@ -92,6 +93,7 @@ window.__ModuleLoader__.load({
 [data-rp-inline]{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
 [data-rp-input]{box-sizing:border-box;width:120px;padding:6px 8px;border-radius:6px;font:inherit;font-size:13px;color:inherit;background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.08));border:1px solid var(--dsw-alias-border-l2,#0002);}
 [data-rp-input][data-wide]{width:280px;max-width:100%;}
+[data-rp-textarea]{box-sizing:border-box;width:100%;min-height:200px;padding:8px;border-radius:6px;font:inherit;font-size:12px;line-height:18px;color:inherit;background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.08));border:1px solid var(--dsw-alias-border-l2,#0002);}
 /* 主按钮与开关的颜色一律取宿主主题 token：品牌底色在深色主题下是近白，
    写死前景色会让文字/圆点变成白块（ADR 0004）。 */
 [data-rp-btn]{padding:6px 12px;border-radius:6px;font:inherit;font-size:13px;cursor:pointer;color:var(--dsw-alias-label-primary,inherit);background:var(--dsw-alias-bg-layer-4,rgba(128,128,128,.14));border:1px solid var(--dsw-alias-border-l2,#0002);}
@@ -154,6 +156,13 @@ window.__ModuleLoader__.load({
       if (busy) return { text: '检查中', tone: '' }
       const status = account && account.status ? account.status : 'none'
       return { text: BADGE_TEXT[status] || '状态未知', tone: status === 'ok' ? 'good' : status === 'none' ? '' : 'warn' }
+    }
+    /** 错号的下一步：只说“不一致”用户不知道该怎么办。 */
+    function mismatchGuide(bound) {
+      const target = bound && bound.nickname
+        ? bound.nickname
+        : (bound && bound.uid ? 'UID ' + bound.uid : '已绑定账号')
+      return '当前扫码账号与已绑定账号不一致。请用已绑定账号（' + target + '）重新扫码；错号期间自动跟楼保持暂停。'
     }
 
     // ===== 共用组件：行、分区、徽标、按钮、开关、数字输入、消息行 =====
@@ -431,15 +440,74 @@ window.__ModuleLoader__.load({
     // ===== 账号与诊断页：扫码登录、运行环境与版本诊断 =====
     function DiagnosticsSection({ st }) {
       const plugin = st.plugin || {}
+      const host = (st.diagnostics && st.diagnostics.host) || {}
+      const checks = st.diagnostics && Array.isArray(st.diagnostics.checks) ? st.diagnostics.checks : []
       const errors = Array.isArray(st.errors) ? st.errors : []
+      const [copyMsg, setCopyMsg] = React.useState('')
+      const [copyTone, setCopyTone] = React.useState('')
+      const [copyText, setCopyText] = React.useState('')
+      const copy = async () => {
+        setCopyMsg('正在读取脱敏诊断…')
+        setCopyTone('')
+        setCopyText('')
+        try {
+          const report = await jget('/diagnostics')
+          if (!report || !report.ok || typeof report.text !== 'string') {
+            throw new Error((report && report.error) || '诊断接口没有返回文本')
+          }
+          try {
+            if (typeof navigator === 'undefined' || !navigator.clipboard
+              || typeof navigator.clipboard.writeText !== 'function') {
+              throw new Error('没有剪贴板接口')
+            }
+            await navigator.clipboard.writeText(report.text)
+            setCopyTone('good')
+            setCopyMsg('已复制脱敏诊断到剪贴板')
+          } catch {
+            // 宿主禁用剪贴板时退回只读文本框，让用户自己选中复制（不丢结果）。
+            setCopyText(report.text)
+            setCopyTone('warn')
+            setCopyMsg('无法访问剪贴板，请在下面的文本框里手动复制')
+          }
+        } catch (e) {
+          setCopyTone('warn')
+          setCopyMsg(String(e && e.message ? e.message : e))
+        }
+      }
+      const runtimeText = 'DSH ' + (host.dsh || '未知')
+        + ' · Node ' + (host.node || plugin.node || '未知')
+        + ' · ' + (host.electron ? 'Electron ' + host.electron : '未运行在 Electron')
+        + ' · ' + (host.platform || '未知')
       return h(Section, { title: '诊断' },
         h(Row, {
           label: '插件版本',
-          desc: '版本与运行环境来自插件自己上报的 /status；凭据、模型、账号等自检项由后续版本补齐。',
+          desc: '版本与运行环境来自插件自己上报的 /status；自检项来自同一份状态快照。',
         },
           h(Badge, { text: plugin.version || '未知', tone: 'good' })),
+        h(Row, { label: 'DSH 与运行时', desc: runtimeText },
+          h(Badge, {
+            text: host.dsh && host.dsh !== '未知' ? host.dsh : '版本未知',
+            tone: host.dsh && host.dsh !== '未知' ? 'good' : 'warn',
+          })),
         h(Row, { label: '设置服务', desc: '只读时设置页无法保存，通常是 DSH 设置服务不可用。' },
           h(Badge, { text: st.settingsWritable ? '可写' : '只读', tone: st.settingsWritable ? 'good' : 'warn' })),
+        h(Row, {
+          label: '环境自检',
+          desc: '凭据服务、设置服务、数据目录、模型、绑定账号与 Node 运行时；复制内容已脱敏，不含凭据。',
+        },
+          h(Button, { onClick: copy }, '复制脱敏诊断')),
+        checks.length > 0 ? h('div', { 'data-rp-item': '' },
+          h('div', { 'data-rp-label': '' }, '自检结果'),
+          checks.map(check => h('div', { key: check.id, 'data-rp-desc': '' },
+            (check.ok ? '正常' : '异常') + ' · ' + check.label + '：' + (check.detail || '')))) : null,
+        copyMsg ? h('p', { 'data-rp-msg': '', 'data-tone': copyTone || undefined }, copyMsg) : null,
+        copyText ? h('textarea', {
+          'data-rp-textarea': '',
+          readOnly: true,
+          rows: 12,
+          value: copyText,
+          'aria-label': '脱敏诊断文本',
+        }) : null,
         errors.length > 0 ? h('div', { 'data-rp-item': '' },
           h('div', { 'data-rp-label': '' }, '最近诊断信息'),
           errors.map((line, index) => h('div', { key: index, 'data-rp-desc': '' }, line))) : null)
@@ -508,7 +576,7 @@ window.__ModuleLoader__.load({
               } else if (p.state === 'expired') {
                 stopPolling(); setQr(null); setTone('warn'); setLoginMsg('二维码过期了，请重新生成')
               } else if (p.state === 'mismatch') {
-                stopPolling(); setQr(null); setTone('warn'); setLoginMsg(p.error || '当前扫码账号与已绑定账号不一致')
+                stopPolling(); setQr(null); setTone('warn'); setLoginMsg(mismatchGuide(bound))
               } else if (p.state === 'error') {
                 stopPolling(); setQr(null); setTone('warn'); setLoginMsg(p.error || '登录失败，请重新生成')
               } else {
@@ -526,6 +594,12 @@ window.__ModuleLoader__.load({
         }
       }
       const badge = badgeOf(account, busy)
+      const credentials = st.credentials || {}
+      const credentialsMissing = credentials.service === 'missing'
+      const legacyFilePresent = credentials.legacyFilePresent === true
+      const credentialsDesc = credentialsMissing
+        ? '当前 profile 没有可用的 DSH 凭据服务：扫码绑定与自动发送已暂停。请换到带凭据服务的桌面 profile，或安装/启用凭据服务后重启 DSH。'
+        : '登录凭证只保存在 DSH 凭据服务中，不写明文文件；重新扫码会用 nav 接口核对真实账号。'
       return h(Section, { title: '账号' },
         h(Row, {
           label: 'B 站专用账号',
@@ -537,9 +611,20 @@ window.__ModuleLoader__.load({
             h(Badge, { text: badge.text, tone: badge.tone }),
             h(Button, {
               primary: bound ? false : true,
-              disabled: busy,
+              disabled: busy || credentialsMissing,
               onClick: startLogin,
             }, bound ? '重新登录' : '扫码登录'))),
+        h(Row, {
+          label: '凭据服务',
+          desc: credentialsDesc,
+        },
+          h(Badge, {
+            text: credentialsMissing ? '缺少凭据服务' : '可用',
+            tone: credentialsMissing ? 'warn' : 'good',
+          })),
+        legacyFilePresent ? h('p', { 'data-rp-msg': '', 'data-tone': 'warn' },
+          '检测到旧版明文凭据文件，已停用，请删除后重新扫码（插件数据目录下的 credential.json，可在下方「运行环境」查看数据目录）。') : null,
+        account.status === 'mismatch' ? h('p', { 'data-rp-msg': '', 'data-tone': 'warn' }, mismatchGuide(bound)) : null,
         qr ? h('div', { 'data-rp-qr': '' },
           h('img', {
             alt: 'B 站登录二维码',
@@ -547,7 +632,7 @@ window.__ModuleLoader__.load({
           }),
           h('div', { 'data-rp-note': '' }, '手机 B 站 → 我的 → 扫一扫。请选择长期有效的登录。')) : null,
         loginMsg ? h('p', { 'data-rp-msg': '', 'data-tone': tone || undefined }, loginMsg) : null,
-        loginMsg && tone === 'warn' ? h(Button, { onClick: startLogin, disabled: busy }, '重新生成') : null)
+        loginMsg && tone === 'warn' ? h(Button, { onClick: startLogin, disabled: busy || credentialsMissing }, '重新生成') : null)
     }
     function ModelSection({ st }) {
       const model = st.model || {}
@@ -577,7 +662,7 @@ window.__ModuleLoader__.load({
       return h(Section, { title: '运行环境' },
         h(Row, {
           label: 'DSH 数据目录',
-          desc: '插件状态与凭证回退文件保存在 <目录>/6657-repeat。空 = 自动检测（当前：' + (plugin.dshHome || '未知') + '，' + (plugin.dshHomeSource === 'override' ? '设置覆盖' : '自动检测') + '）。',
+          desc: '插件状态与运行记录保存在 <目录>/6657-repeat；登录凭证只存 DSH 凭据服务。空 = 自动检测（当前：' + (plugin.dshHome || '未知') + '，' + (plugin.dshHomeSource === 'override' ? '设置覆盖' : '自动检测') + '）。',
         },
           h('input', {
             'data-rp-input': '',
@@ -741,7 +826,7 @@ window.__ModuleLoader__.load({
       inject: ['slots'],
       apply,
       // 离线渲染测试入口：纯展示组件与纯函数，不含业务状态。
-      __test: { fmtTime, nextCheckText, ResultsSection, RulesSection, SettingsShell, RunTab, SearchTab, QuotaTab, AccountTab, TAB_ITEMS },
+      __test: { fmtTime, nextCheckText, mismatchGuide, ResultsSection, RulesSection, SettingsShell, RunTab, SearchTab, QuotaTab, AccountTab, TAB_ITEMS },
     }
   },
 })
