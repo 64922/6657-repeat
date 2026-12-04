@@ -164,6 +164,34 @@ test('每视频覆盖数展示为紧凑一行，最多 5 个 + 等 N 个', async
   assert.match(out, /覆盖：BVa 3\/10 · BVb 10\/10/)
 })
 
+test('每视频覆盖按状态区分实读不足、读取失败、楼尾不完整与没有可见热评', async () => {
+  const { __test } = await loadClient()
+  const st = resultsSt()
+  st.results.lastTrial = {
+    mode: 'readonly', outcome: 'none', finishedAt: NOW,
+    examined: {
+      videos: 5, roots: 63, threads: 20, candidates: 0,
+      perVideo: [
+        { bvid: 'BVok', title: '读满', target: 20, read: 20, status: 'ok' },
+        { bvid: 'BVshort', title: '实读不足', target: 20, read: 3, status: 'short' },
+        { bvid: 'BVerr', title: '读取失败', target: 40, read: 0, status: 'error' },
+        { bvid: 'BVinc', title: '楼尾不完整', target: 40, read: 40, status: 'incomplete' },
+        { bvid: 'BVempty', title: '没有可见热评', target: 10, read: 0, status: 'empty' },
+      ],
+    },
+    reason: '没有合格楼', chosen: null, modelSkipped: [], error: null, send: null,
+  }
+  const out = text(__test.ResultsSection({ st }))
+
+  // 读满不额外加标签；其余四种状态各用一句人能看懂的话区分。
+  assert.match(out, /BVok 20\/20(?!\S)/)
+  assert.match(out, /BVshort 3\/20 实读不足/)
+  assert.match(out, /BVerr 0\/40 读取失败/)
+  assert.match(out, /BVinc 40\/40 楼尾不完整/)
+  assert.match(out, /BVempty 0\/10 没有可见热评/)
+})
+
+
 test('选中与被跳过项展示模型证据，最多两条', async () => {
   const { __test } = await loadClient()
   const st = resultsSt()
