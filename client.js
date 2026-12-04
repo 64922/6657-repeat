@@ -1354,11 +1354,13 @@ window.__ModuleLoader__.load({
       //    conversation.view 是 list 槽，壳子会给每个注册项画标签，**没有按会话隐藏的开关**。
       //    所以往每个会话都渲染的 composer 左边栏塞一个隐藏探针拿 sessionId，
       //    让宿主（GET /session-scope）回答「这个会话在不在设置的工作区里」：
-      //      是 ⇒ 注册「跟楼记录」；不是 ⇒ 立刻撤销。recordsWorkspace 留空时同样不注册。
+      //      是 ⇒ 注册「跟楼记录」；不是 ⇒ 撤销。recordsWorkspace 留空时同样不注册。
+      //    多标签/多窗口会同时挂着多个探针，因此用「处于目标工作区的 sessionId 集合」记账：
+      //    集合非空才注册、清空才撤销；单个探针卸载只移除自己，不能覆盖别的会话的状态。
       try {
+        const inScopeSessions = new Set()
         let viewOff = null
         let viewSlotReady = false
-        let lastInScope = false
         const dropView = () => {
           if (!viewOff) return
           try { viewOff() } catch { /* 已经撤过了 */ }
@@ -1376,10 +1378,24 @@ window.__ModuleLoader__.load({
             }, () => h(RecordsTab))
           } catch { viewOff = null }
         }
+        /** 集合是注册/撤销的唯一依据：还有别的会话匹配时不能因为一个探针的变化撤掉标签。 */
+        const syncView = () => {
+          if (inScopeSessions.size === 0) { dropView(); return }
+          ensureView()
+        }
+        const markInScope = (sid) => {
+          if (!sid) return
+          inScopeSessions.add(sid)
+          syncView()
+        }
+        const markOutOfScope = (sid) => {
+          inScopeSessions.delete(sid)
+          syncView()
+        }
         // 槽位就绪之前 register 会被拒；inject 的回调就是「槽位已经在了」的信号。
         slots.inject('conversation.view', () => {
           viewSlotReady = true
-          if (lastInScope) ensureView()   // 探针比槽位先跑完时补一次
+          if (inScopeSessions.size > 0) ensureView()   // 探针比槽位先跑完时补一次
           return () => { viewSlotReady = false; dropView() }
         })
         const ScopeProbe = ({ sessionId }) => {
@@ -1398,15 +1414,15 @@ window.__ModuleLoader__.load({
           React.useEffect(() => {
             const sid = String(sessionId || '')
             // 拿不到 sessionId（槽位没给 / 老版本）：不注册标签，避免在没有工作区概念时乱显示。
-            if (!sid) { lastInScope = false; dropView(); return () => {} }
+            if (!sid) return () => {}
             const hit = scopeCache.get(sid)
             if (hit && Date.now() - hit.at < SCOPE_TTL) {
-              lastInScope = hit.match
-              if (hit.match) ensureView(); else dropView()
-              return () => {}
+              if (hit.match) markInScope(sid); else markOutOfScope(sid)
+              // 探针卸载（切到别的会话/别的面板）只移除自己；别的会话仍匹配时标签继续存在。
+              return () => markOutOfScope(sid)
             }
-            // 没缓存 / 缓存过期：先收起来（宁可晚一帧出现，也别让标签在别的会话上闪），再问宿主。
-            dropView()
+            // 没缓存 / 缓存过期：先把本会话移出集合（宁可晚一帧出现，也别让标签落错会话），再问宿主。
+            markOutOfScope(sid)
             let alive = true
             jget('/session-scope?session=' + encodeURIComponent(sid))
               .then((result) => {
@@ -1414,19 +1430,14 @@ window.__ModuleLoader__.load({
                 // 宿主正常应答才算数；scope 为空表示设置里没选展示工作区，此时也不注册标签
                 // （契约 §9：recordsWorkspace 非空且会话在该工作区里才显示）。
                 const match = Boolean(result && result.ok === true && result.scope && result.match)
-                lastInScope = match
                 scopeCache.set(sid, { match, at: Date.now() })
-                if (match) ensureView(); else dropView()
+                if (match) markInScope(sid); else markOutOfScope(sid)
               })
               .catch(() => {
-                if (!alive) return
-                lastInScope = false
-                dropView()
+                if (alive) markOutOfScope(sid)
               })
-            return () => { alive = false }
+            return () => { alive = false; markOutOfScope(sid) }
           }, [sessionId, nonce])
-          // 探针卸载（切到没有会话的首页/别的面板）⇒ 把标签收起来。
-          React.useEffect(() => () => { dropView() }, [])
           return h('span', { 'data-rp-scope-probe': '', style: { display: 'none' } })
         }
         slots.inject('conversation.input.left', () => slots.register({

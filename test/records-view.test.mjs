@@ -389,8 +389,12 @@ test('运行页底部：工作区下拉（留空=不注册标签）+「查看跟
   ])
 })
 
-test('探针按宿主 match 动态注册/撤销「跟楼记录」标签', async () => {
-  // 假 React 的真实副作用通道：收集 useEffect，由测试手动执行一次（模拟挂载）。
+/**
+ * 探针测试夹具：假 React 的副作用通道 + 假 slots。
+ * 每次 open() 重新加载 client.js（模块内 scopeCache 等状态隔离），
+ * mount(sessionId) 挂载一个会话探针并返回它自己的 effect 清理函数（等价卸载）。
+ */
+function probeHarness() {
   const effects = []
   const effectReact = {
     createElement: fakeReact.createElement,
@@ -399,81 +403,122 @@ test('探针按宿主 match 动态注册/撤销「跟楼记录」标签', async 
     useRef: fakeReact.useRef,
     Fragment: 'Fragment',
   }
+  const registered = []
+  const injected = []
+  const slots = {
+    inject(name, callback) {
+      injected.push(name)
+      return callback()
+    },
+    register(spec, component) {
+      const entry = { spec, component, removed: false }
+      registered.push(entry)
+      return () => { entry.removed = true }
+    },
+  }
+  const ctx = { slots, get: (name) => (name === 'slots' ? slots : undefined), effect: (fn) => fn() }
+  const urls = []
+  const originalFetch = globalThis.fetch
+  let probe = null
 
-  async function mountWith(fetchImpl) {
+  async function open(fetchImpl) {
     const plugin = await loadClient(effectReact)
-    const registered = []
-    const injected = []
-    const slots = {
-      inject(name, callback) {
-        injected.push(name)
-        return callback()
-      },
-      register(spec, component) {
-        const entry = { spec, component, removed: false }
-        registered.push(entry)
-        return () => { entry.removed = true }
-      },
-    }
-    const ctx = { slots, get: (name) => (name === 'slots' ? slots : undefined), effect: (fn) => fn() }
-    const originalFetch = globalThis.fetch
-    const urls = []
+    registered.length = 0
+    injected.length = 0
+    urls.length = 0
     globalThis.fetch = async (url) => {
       urls.push(String(url))
-      return fetchImpl()
+      return fetchImpl(String(url))
     }
-    try {
-      plugin.apply(ctx)
-      assert.deepEqual(injected, ['settings.section', 'conversation.view', 'conversation.input.left'])
-      const probe = registered.find((entry) => entry.spec.id === '6657-repeat-scope')
-      assert.ok(probe, '必须有隐藏探针拿 sessionId')
-      const wrapper = probe.component({ sessionId: 'S-1' })
-      // 探针外层是 (props) => h(ScopeProbe, …)，再调用一次才执行到组件本体并收集 useEffect。
-      const tree = typeof wrapper.type === 'function' ? wrapper.type(wrapper.props) : wrapper
-      assert.equal(tree.type, 'span')
-      effects.splice(0).forEach((fn) => fn())
-      await new Promise((resolve) => setTimeout(resolve, 0))
-      return { registered, urls }
-    } finally {
-      globalThis.fetch = originalFetch
-    }
+    plugin.apply(ctx)
+    assert.deepEqual(injected, ['settings.section', 'conversation.view', 'conversation.input.left'])
+    probe = registered.find((entry) => entry.spec.id === '6657-repeat-scope')
+    assert.ok(probe, '必须有隐藏探针拿 sessionId')
   }
 
-  const scoped = await mountWith(() => Response.json({
-    ok: true,
-    session: 'S-1',
-    scope: 'd:/ws',
-    workspace: { path: 'D:\\ws', name: '工作区甲' },
-    match: true,
-  }))
-  assert.equal(scoped.urls.some((url) => url.includes('/session-scope?session=S-1')), true, '探针必须按会话问宿主')
-  const view = scoped.registered.find((entry) => entry.spec.id === '6657-repeat-records')
-  assert.ok(view, 'match=true 才注册「跟楼记录」标签')
-  assert.deepEqual(view.spec, {
-    name: 'conversation.view',
-    id: '6657-repeat-records',
-    order: 60,
-    label: '跟楼记录',
-    scope: 'session',
-  })
+  async function mount(sessionId) {
+    const wrapper = probe.component({ sessionId })
+    // 探针外层是 (props) => h(ScopeProbe, …)，再调用一次才执行到组件本体并收集 useEffect。
+    const tree = typeof wrapper.type === 'function' ? wrapper.type(wrapper.props) : wrapper
+    assert.equal(tree.type, 'span')
+    const cleanups = effects.splice(0).map((fn) => fn())
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    return cleanups
+  }
+
+  const viewEntries = () => registered.filter((entry) => entry.spec.id === '6657-repeat-records')
+  const close = () => { globalThis.fetch = originalFetch }
+  return { open, mount, viewEntries, urls, close }
+}
+
+const scopeResponse = ({ session = 'S-1', scope = 'd:/ws', workspace = { path: 'D:\\ws', name: '工作区甲' }, match = true } = {}) =>
+  Response.json({ ok: true, session, scope, workspace, match })
+
+test('探针按宿主 match 动态注册/撤销「跟楼记录」标签', async () => {
+  const harness = probeHarness()
+  try {
+    await harness.open(() => scopeResponse({ session: 'S-1', match: true }))
+    await harness.mount('S-1')
+    assert.equal(harness.urls.some((url) => url.includes('/session-scope?session=S-1')), true, '探针必须按会话问宿主')
+    const [view] = harness.viewEntries()
+    assert.ok(view, 'match=true 才注册「跟楼记录」标签')
+    assert.deepEqual(view.spec, {
+      name: 'conversation.view',
+      id: '6657-repeat-records',
+      order: 60,
+      label: '跟楼记录',
+      scope: 'session',
+    })
+  } finally {
+    harness.close()
+  }
 
   // 会话不在配置的工作区里：不注册标签（别的会话不能被塞一个无关视图）。
-  const outside = await mountWith(() => Response.json({
-    ok: true,
-    session: 'S-2',
-    scope: 'd:/ws',
-    workspace: { path: 'E:\\other', name: '工作区乙' },
-    match: false,
-  }))
-  assert.equal(outside.registered.some((entry) => entry.spec.id === '6657-repeat-records'), false)
+  const outside = probeHarness()
+  try {
+    await outside.open(() => scopeResponse({
+      session: 'S-2', workspace: { path: 'E:\\other', name: '工作区乙' }, match: false,
+    }))
+    await outside.mount('S-2')
+    assert.equal(outside.viewEntries().length, 0)
+  } finally {
+    outside.close()
+  }
 
   // 设置里没选展示工作区（scope 为空）：服务端 match 恒 true，但客户端仍不能注册标签。
-  const noScope = await mountWith(() => Response.json({
-    ok: true,
-    session: 'S-1',
-    scope: '',
-    workspace: { path: 'D:\\ws', name: '工作区甲' },
-    match: true,
-  }))
-  assert.equal(noScope.registered.some((entry) => entry.spec.id === '6657-repeat-records'), false, 'recordsWorkspace 留空时不注册会话标签')
+  const noScope = probeHarness()
+  try {
+    await noScope.open(() => scopeResponse({ session: 'S-1', scope: '', match: true }))
+    await noScope.mount('S-1')
+    assert.equal(noScope.viewEntries().length, 0, 'recordsWorkspace 留空时不注册会话标签')
+  } finally {
+    noScope.close()
+  }
+})
+
+test('多会话探针共用一份注册：两个会话只注册一次，最后一个匹配会话卸载后才撤销', async () => {
+  const harness = probeHarness()
+  try {
+    await harness.open((url) => scopeResponse({
+      session: url.includes('session=S-1') ? 'S-1' : 'S-2',
+      match: url.includes('session=S-1'),
+    }))
+
+    const cleanupsA = await harness.mount('S-1')
+    assert.equal(harness.viewEntries().length, 1)
+    // 第二个会话（不在工作区）挂载：不能把第一个会话已经注册的标签撤掉。
+    const cleanupsB = await harness.mount('S-2')
+    assert.equal(harness.viewEntries().length, 1, '两个会话同时挂载时只注册一次')
+    assert.equal(harness.viewEntries()[0].removed, false)
+
+    // 不匹配的会话卸载：不影响匹配会话的标签。
+    cleanupsB.forEach((fn) => fn && fn())
+    assert.equal(harness.viewEntries()[0].removed, false)
+
+    // 匹配的会话卸载后集合为空，才撤销「跟楼记录」标签。
+    cleanupsA.forEach((fn) => fn && fn())
+    assert.equal(harness.viewEntries()[0].removed, true)
+  } finally {
+    harness.close()
+  }
 })
